@@ -11,4 +11,11 @@
 | pytest | 测试 | [PyPI](https://pypi.org/project/pytest/9.2.0/) | MIT |
 | scikit-image | Marching Cubes 参考结果，仅测试使用 | [PyPI](https://pypi.org/project/scikit-image/0.26.0/) | BSD 3-Clause |
 
-T0.1 阶段尚未引入 Top3d 源码、Marching Cubes 查找表或外部素材。引入时补记具体来源、版本和许可。
+## Top3d
+
+- 作者：Kai Liu、Andrés Tovar。
+- 来源：[Top3d 上游提交 b82aae6](https://github.com/kliu99/Top3d/tree/b82aae603d0907ea99fdad169725813b2897e48f)，参考论文 [An efficient 3D topology optimization code written in Matlab](https://doi.org/10.1007/s00158-014-1107-x)。
+- 许可：MIT，随仓库保留 [上游许可](../matlab/LICENSE.top3d)。
+- 用途：仅作 MATLAB 悬臂梁基准。保留原迭代算法和参数，增加密度与柔度历史输出，并用原有限元系统计算最终密度的柔度。
+
+Marching Cubes 查找表与外部素材引入时补记来源、版本和许可。
