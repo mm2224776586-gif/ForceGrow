@@ -18,4 +18,8 @@
 - 许可：MIT，随仓库保留 [上游许可](../matlab/LICENSE.top3d)。
 - 用途：仅作 MATLAB 悬臂梁基准。保留原迭代算法和参数，增加密度与柔度历史输出，并用原有限元系统计算最终密度的柔度。
 
-Marching Cubes 查找表与外部素材引入时补记来源、版本和许可。
+## Marching Cubes 查找表
+
+- 三角形连接关系遵循 [Paul Bourke 的说明](https://paulbourke.org/geometry/polygonise/)，按 Cory Gene Bloyd 的角点与边编号。
+- 直接来源：[PyTorch3D tables.h，提交 f99655c4](https://github.com/facebookresearch/pytorch3d/blob/f99655c4fc6c28bd13d141219581bf3e73df60a4/pytorch3d/csrc/marching_cubes/tables.h)。使用其中明确注明改编自 Bourke 的三角形表，将填充值改为 `-1`，并从有效边生成边位掩码。
+- 许可：BSD，保留上游版权和 [许可全文](../forcegrow/geom/LICENSE.marching_cubes)。项目仅引用查找数据，GPU 算法使用 Taichi 实现。
