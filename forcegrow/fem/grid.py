@@ -6,6 +6,10 @@ import taichi as ti
 from forcegrow import config
 from forcegrow.fem.hex8 import hex8_k0
 
+DESIGN = 0
+SOLID = 1
+VOID = 2
+
 # Local node n = i + 2j + 4k, used for gathering and scattering.
 OFFSET = tuple((i, j, k) for k in (0, 1) for j in (0, 1) for i in (0, 1))
 
