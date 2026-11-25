@@ -1,5 +1,6 @@
 """SIMP compliance and sensitivities on the physical density field."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from math import isfinite
 from time import perf_counter
@@ -183,14 +184,12 @@ class Optimizer:
             bool(self.history) and self.history[-1].change < 0.01
         )
 
-    def _solve_equilibrium(self) -> int:
-        converged, iterations = self.pcg.solve()
-        if not converged:
+    def _require_convergence(self) -> None:
+        if not self.pcg.converged:
             raise RuntimeError(
                 f"PCG failed before OC step {len(self.history) + 1}: "
-                f"{iterations} iterations, relative residual {self.pcg.relative_residual:.3e}."
+                f"{self.pcg.iterations} iterations, relative residual {self.pcg.relative_residual:.3e}."
             )
-        return iterations
 
     def _sensitivities(self) -> float:
         return compliance_and_sensitivities(
@@ -200,23 +199,40 @@ class Optimizer:
 
     def step(self) -> IterationStats:
         """Apply one OC update after PCG converges and record the iteration."""
+        stats = next(self.step_in_batches(self.pcg.max_iter))
+        assert stats is not None
+        return stats
+
+    def step_in_batches(self, batch_size: int) -> Iterator[IterationStats | None]:
+        """Yield between PCG batches, then yield the accepted optimization step."""
         if self.done:
             raise RuntimeError("The optimization is already complete.")
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive.")
         started = perf_counter()
-        pcg_iters = self._solve_equilibrium()
+        self.pcg.start()
         t_fem = perf_counter() - started
+        while not self.pcg.converged and self.pcg.iterations < self.pcg.max_iter:
+            started = perf_counter()
+            self.pcg.iterate(batch_size)
+            t_fem += perf_counter() - started
+            if not self.pcg.converged and self.pcg.iterations < self.pcg.max_iter:
+                yield None
+        self._require_convergence()
+        started = perf_counter()
         compliance = self._sensitivities()
         self.density_filter.backpropagate()
         change, volume = self.oc.update(self.target_volume, move=self.move)
         stats = IterationStats(
             it=len(self.history) + 1, c=compliance, vol=volume, change=change,
-            pcg_iters=pcg_iters, t_fem=t_fem, t_total=perf_counter() - started,
+            pcg_iters=self.pcg.iterations, t_fem=t_fem, t_total=t_fem + perf_counter() - started,
             pcg_residual=self.pcg.relative_residual,
         )
         self.history.append(stats)
-        return stats
+        yield stats
 
     def evaluate_compliance(self) -> float:
         """Resolve the current density and report its compliance without an OC step."""
-        self._solve_equilibrium()
+        self.pcg.solve()
+        self._require_convergence()
         return self._sensitivities()

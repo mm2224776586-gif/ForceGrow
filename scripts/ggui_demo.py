@@ -31,8 +31,10 @@ def _cube_triangles() -> np.ndarray:
     return corners[triangles.ravel()]
 
 
-def _orbit_camera(camera: ti.ui.Camera, yaw: float) -> None:
-    camera.position(3.2 * math.sin(yaw), 1.75, 3.2 * math.cos(yaw))
+def _orbit_camera(
+    camera: ti.ui.Camera, yaw: float, radius: float = 3.2, height: float = 1.75
+) -> None:
+    camera.position(radius * math.sin(yaw), height, radius * math.cos(yaw))
     camera.lookat(0.0, 0.0, 0.0)
 
 
