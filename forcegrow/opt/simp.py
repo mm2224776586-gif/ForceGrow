@@ -12,6 +12,7 @@ from forcegrow import config
 from forcegrow.fem.grid import DESIGN, SOLID, Grid
 from forcegrow.fem.operator import _young_modulus, element_energy
 from forcegrow.fem.pcg import PCGState
+from forcegrow.geom.case import Case, rasterize
 from forcegrow.opt.filter import DensityFilter
 
 
@@ -176,6 +177,25 @@ class Optimizer:
         self.density_filter.apply()
         self.oc = OCUpdater(self.density_filter)
         self.pcg = PCGState(grid)
+
+    @classmethod
+    def from_case(cls, case: Case) -> "Optimizer":
+        """Rasterize a case and set up its optimizer on the active runtime."""
+        mask, free, force = rasterize(case)
+        grid = Grid(*case.res)
+        dtype = np.float32 if grid.rho.dtype == ti.f32 else np.float64
+        grid.mask.from_numpy(mask)
+        grid.free.from_numpy(free.astype(dtype, copy=False))
+        grid.f.from_numpy(force.astype(dtype, copy=False))
+        if case.volfrac is None and case.vol_box_frac is None:
+            raise ValueError("The case must define a volume fraction or a box volume fraction.")
+        return cls(
+            grid,
+            volfrac=0.3 if case.volfrac is None else case.volfrac,
+            vol_box_frac=case.vol_box_frac,
+            rmin=case.rmin,
+            max_iter=case.max_iter,
+        )
 
     @property
     def done(self) -> bool:

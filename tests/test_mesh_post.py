@@ -63,3 +63,14 @@ def test_weld_and_keep_largest_component() -> None:
     assert largest.faces.shape == (4, 3)
     assert is_watertight(largest)
     assert signed_volume(largest) == 1 / 6
+
+
+def test_weld_joins_distinct_edges_meeting_at_an_isovalue_node() -> None:
+    """Close a sampled sphere whose surface passes through exact grid nodes."""
+    config.init()
+    points = np.indices((9, 9, 9)).reshape(3, -1).T
+    values = sphere((4, 4, 4), 3)(points).reshape(9, 9, 9)
+    surface = MarchingCubes((8, 8, 8)).from_sdf(values)
+    mesh = weld(surface)
+    assert is_watertight(mesh)
+    assert signed_volume(mesh) > 0

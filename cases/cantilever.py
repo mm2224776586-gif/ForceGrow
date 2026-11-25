@@ -8,20 +8,28 @@ from pathlib import Path
 import numpy as np
 
 from forcegrow import config
-from forcegrow.fem.grid import Grid
+from forcegrow.geom.case import Case, Load, Support
+from forcegrow.geom.sdf import box
 from forcegrow.opt.simp import IterationStats, Optimizer
 
 
+def build(scale: float = 1.0) -> Case:
+    """Build the cantilever case with the left face fixed and a loaded end edge."""
+    nx, ny, nz = (max(1, round(size * scale)) for size in (60, 20, 4))
+    return Case(
+        name="cantilever",
+        res=(nx, ny, nz),
+        supports=[Support(box((0, 0, 0), (0, ny, nz)))],
+        loads=[Load(box((nx, 0, 0), (nx, 0, nz)), (0, -5, 0))],
+        volfrac=0.3,
+        rmin=1.5 * scale,
+        max_iter=120,
+    )
+
+
 def create_optimizer() -> Optimizer:
-    """Set up the all-design cantilever on the active Taichi backend."""
-    grid = Grid(60, 20, 4)
-    free = np.ones((*grid.node_shape, 3), dtype=np.float32)
-    free[0] = 0
-    load = np.zeros_like(free)
-    load[-1, 0, :, 1] = -1.0
-    grid.free.from_numpy(free)
-    grid.f.from_numpy(load)
-    return Optimizer(grid, volfrac=0.3, rmin=1.5, max_iter=120)
+    """Set up the standard cantilever on the active Taichi backend."""
+    return Optimizer.from_case(build())
 
 
 def main() -> None:

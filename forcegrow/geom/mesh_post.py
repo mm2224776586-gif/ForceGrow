@@ -25,12 +25,17 @@ def _compact(vertices: np.ndarray, faces: np.ndarray) -> Mesh:
 
 
 def weld(surface: TriangleSoup) -> Mesh:
-    """Merge equal global edge IDs and remove degenerate triangles."""
+    """Merge equal edge IDs and coincident grid corners, then remove degenerate faces."""
     _, first, indices = np.unique(
         surface.edge_ids.ravel(), return_index=True, return_inverse=True,
     )
     vertices = surface.vertices.reshape(-1, 3)[first]
     faces = indices.reshape(-1, 3)
+    # At an exact isovalue, distinct intersected edges can meet at one node.
+    _, coincident, remap = np.unique(vertices, axis=0, return_index=True, return_inverse=True)
+    if len(coincident) != len(vertices):
+        vertices = vertices[coincident]
+        faces = remap[faces]
     a, b, c = vertices[faces].transpose(1, 0, 2)
     valid = np.any(np.cross(b - a, c - a) != 0, axis=1)
     return _compact(vertices, faces[valid])
