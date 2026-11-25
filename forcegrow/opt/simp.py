@@ -1,12 +1,16 @@
 """SIMP compliance and sensitivities on the physical density field."""
 
+from dataclasses import dataclass
 from math import isfinite
+from time import perf_counter
 
+import numpy as np
 import taichi as ti
 
 from forcegrow import config
 from forcegrow.fem.grid import DESIGN, SOLID, Grid
 from forcegrow.fem.operator import _young_modulus, element_energy
+from forcegrow.fem.pcg import PCGState
 from forcegrow.opt.filter import DensityFilter
 
 
@@ -29,10 +33,11 @@ def _evaluate(grid: ti.template(), emin: ti.f64, penal: ti.f64) -> ti.f64:
 
 
 def compliance_and_sensitivities(
-    grid: Grid, *, emin: float = config.EMIN, penal: float = config.PENAL
+    grid: Grid, *, emin: float = config.EMIN, penal: float = config.PENAL,
+    correction: ti.Field | None = None,
 ) -> float:
     """Evaluate compliance from the equilibrium u and fill physical dc and dv."""
-    element_energy(grid)
+    element_energy(grid, correction=correction)
     return float(_evaluate(grid, emin, penal))
 
 
@@ -116,3 +121,102 @@ class OCUpdater:
         # The upper side of the bracket is the feasible trial.
         volume = self._trial(upper, move)
         return float(self._accept()), volume
+
+
+@dataclass(frozen=True)
+class IterationStats:
+    """Metrics for one accepted optimization step, with times in seconds."""
+
+    it: int
+    c: float
+    vol: float
+    change: float
+    pcg_iters: int
+    t_fem: float
+    t_total: float
+    pcg_residual: float
+
+
+class Optimizer:
+    """Solve equilibrium and apply one filtered SIMP/OC update at a time."""
+
+    def __init__(
+        self,
+        grid: Grid,
+        *,
+        volfrac: float = 0.3,
+        vol_box_frac: float | None = None,
+        rmin: float = 1.5,
+        move: float = 0.2,
+        max_iter: int = 120,
+    ) -> None:
+        if max_iter < 1:
+            raise ValueError("max_iter must be positive.")
+        self.grid = grid
+        self.move = move
+        self.max_iter = max_iter
+        self.history: list[IterationStats] = []
+        mask = grid.mask.to_numpy()
+        design = mask == DESIGN
+        design_count = int(np.count_nonzero(design))
+        if design_count == 0:
+            raise ValueError("The grid must have at least one design cell.")
+
+        self.target_volume = (
+            volfrac * design_count if vol_box_frac is None else vol_box_frac * mask.size
+        )
+        if not 0 <= self.target_volume <= design_count:
+            raise ValueError("The material budget must fit in the design cells.")
+        density = np.where(design, self.target_volume / design_count, mask == SOLID)
+        dtype = np.float32 if grid.rho.dtype == ti.f32 else np.float64
+        grid.rho.from_numpy(density.astype(dtype))
+
+        self.density_filter = DensityFilter(grid, rmin)
+        self.density_filter.apply()
+        self.oc = OCUpdater(self.density_filter)
+        self.pcg = PCGState(grid)
+
+    @property
+    def done(self) -> bool:
+        """Return whether the change criterion or outer iteration limit was reached."""
+        return len(self.history) >= self.max_iter or (
+            bool(self.history) and self.history[-1].change < 0.01
+        )
+
+    def _solve_equilibrium(self) -> int:
+        converged, iterations = self.pcg.solve()
+        if not converged:
+            raise RuntimeError(
+                f"PCG failed before OC step {len(self.history) + 1}: "
+                f"{iterations} iterations, relative residual {self.pcg.relative_residual:.3e}."
+            )
+        return iterations
+
+    def _sensitivities(self) -> float:
+        return compliance_and_sensitivities(
+            self.grid, emin=self.pcg.emin, penal=self.pcg.penal,
+            correction=self.pcg.displacement_correction,
+        )
+
+    def step(self) -> IterationStats:
+        """Apply one OC update after PCG converges and record the iteration."""
+        if self.done:
+            raise RuntimeError("The optimization is already complete.")
+        started = perf_counter()
+        pcg_iters = self._solve_equilibrium()
+        t_fem = perf_counter() - started
+        compliance = self._sensitivities()
+        self.density_filter.backpropagate()
+        change, volume = self.oc.update(self.target_volume, move=self.move)
+        stats = IterationStats(
+            it=len(self.history) + 1, c=compliance, vol=volume, change=change,
+            pcg_iters=pcg_iters, t_fem=t_fem, t_total=perf_counter() - started,
+            pcg_residual=self.pcg.relative_residual,
+        )
+        self.history.append(stats)
+        return stats
+
+    def evaluate_compliance(self) -> float:
+        """Resolve the current density and report its compliance without an OC step."""
+        self._solve_equilibrium()
+        return self._sensitivities()

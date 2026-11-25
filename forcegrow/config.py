@@ -32,7 +32,8 @@ def init(
 
     backend = backends[arch]
     dtype = precisions[real]
-    ti.init(arch=backend, default_fp=dtype, enable_fallback=False)
+    # Preserve the operation order used by the compensated displacement sum.
+    ti.init(arch=backend, default_fp=dtype, enable_fallback=False, fast_math=False)
     if ti.cfg.arch != backend:
         raise RuntimeError(f"Taichi initialized {ti.cfg.arch} instead of {arch}; check TI_ARCH.")
 

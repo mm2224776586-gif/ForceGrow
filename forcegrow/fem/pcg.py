@@ -47,12 +47,23 @@ def _curvature(grid: ti.template()) -> ti.f64:
 
 
 @ti.kernel
-def _advance_solution(grid: ti.template(), alpha: ti.f64) -> ti.types.vector(2, ti.f64):
+def _advance_solution(
+    grid: ti.template(), correction: ti.template(), compensated: ti.template(), alpha: ti.f64,
+) -> ti.types.vector(2, ti.f64):
     rz = ti.cast(0.0, ti.f64)
     residual_squared = ti.cast(0.0, ti.f64)
     step = ti.cast(alpha, grid.u.dtype)
     for node in ti.grouped(grid.u):
-        grid.u[node] += step * grid.p[node]
+        increment = step * grid.p[node]
+        if ti.static(compensated):
+            # Kahan update retains corrections too small to store in grid.u.
+            previous = grid.u[node]
+            adjusted = increment + correction[node]
+            updated = previous + adjusted
+            correction[node] = adjusted - (updated - previous)
+            grid.u[node] = updated
+        else:
+            grid.u[node] += increment
         residual = grid.r[node] - step * grid.Ap[node]
         preconditioned = residual / grid.diag[node]
         grid.r[node] = residual
@@ -97,10 +108,16 @@ class PCGState:
         self._started = False
         self._rz = 0.0
         self._load_squared = 0.0
+        self.displacement_correction = None
+        if grid.u.dtype == ti.f32:
+            self.displacement_correction = ti.Vector.field(3, dtype=ti.f32, shape=grid.node_shape)
 
     def _restart_search(self) -> None:
         grid = self.grid
-        matvec(grid, grid.u, grid.Ap, emin=self.emin, penal=self.penal)
+        matvec(
+            grid, grid.u, grid.Ap, correction=self.displacement_correction,
+            emin=self.emin, penal=self.penal,
+        )
         self._rz, residual_squared, self._load_squared = map(float, _initialize_search(grid))
         if not isfinite(residual_squared + self._load_squared):
             raise RuntimeError("PCG encountered a non-finite initial residual.")
@@ -109,6 +126,8 @@ class PCGState:
             # The homogeneous supported system has the exact solution u = 0.
             for field in (grid.u, grid.r, grid.z, grid.p, grid.Ap):
                 field.fill(0.0)
+            if self.displacement_correction is not None:
+                self.displacement_correction.fill(0.0)
             self.relative_residual = 0.0
         else:
             self.relative_residual = sqrt(residual_squared / self._load_squared)
@@ -118,6 +137,8 @@ class PCGState:
         """Start a new system using the current displacement, density and supports."""
         self._started = False
         self.iterations = 0
+        if self.displacement_correction is not None:
+            self.displacement_correction.fill(0.0)
         _project_displacement(self.grid)
         build_diag(self.grid, emin=self.emin, penal=self.penal)
         self._restart_search()
@@ -136,7 +157,12 @@ class PCGState:
             if not isfinite(curvature) or curvature <= 0:
                 raise RuntimeError("PCG lost positive curvature. Check supports and stiffness.")
 
-            rz, residual_squared = map(float, _advance_solution(grid, self._rz / curvature))
+            rz, residual_squared = map(
+                float, _advance_solution(
+                    grid, self.displacement_correction, self.displacement_correction is not None,
+                    self._rz / curvature,
+                )
+            )
             if not isfinite(rz + residual_squared):
                 raise RuntimeError("PCG encountered a non-finite residual.")
             self.iterations += 1
