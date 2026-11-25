@@ -90,7 +90,11 @@ class DensityFilter:
 
     def apply(self) -> None:
         """Filter grid.rho into grid.rho_phys and enforce both passive regions."""
-        self._filter_density(self.grid.rho, self.grid.rho_phys)
+        self.apply_to(self.grid.rho, self.grid.rho_phys)
+
+    def apply_to(self, source: ti.Field, destination: ti.Field) -> None:
+        """Apply the same stencil to separate source and destination fields."""
+        self._filter_density(source, destination)
 
     def backpropagate(self) -> None:
         """Map physical sensitivities in grid.dc and grid.dv to design space."""
