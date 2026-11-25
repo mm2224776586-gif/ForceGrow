@@ -15,3 +15,27 @@
 - 验收：Taichi 1.7.4 实测默认初始化为 `Arch.cuda`，标量场类型为 f32，写入 `1 + 2^-30` 后读回 `1.0`。CPU 初始化为 `Arch.x64`，f64 标量场同值读回 `1.0000000009313226`。CPU 切回 f32 后，导出的类型也更新为 f32。
 - 性能：本任务未设性能指标。
 - 问题/备注：无阻塞。CUDA 初始化禁用后端回退。
+
+## T0.3 最小 GGUI 演示 ✅ 2026-11-25
+
+- 内容：实现 `scripts/ggui_demo.py`。窗口显示 12 个三角面的立方体和 12 个粒子，左右方向键可绕立方体旋转相机。[截图（960×640）](figures/ggui_demo.png)
+- 验收：Windows 上的 Taichi 1.7.4 使用 CUDA 计算并通过 GGUI 渲染。实测 `scene.mesh` 的 `vertex_count`（无索引网格）和 `index_count`（有索引网格）均可用。两种方式分别将计数从 36 降到 12，画面各变化 8042 个像素。使用同一相机轨道函数从 35° 转到 60°，画面变化 15155 个像素。
+- 性能：本任务未设 FPS 指标。
+- 问题/备注：本机 Taichi 1.7.4 的 GGUI 通过中文路径打开着色器时失败。通过临时盘符从纯 ASCII 路径启动可正常绘制，关闭演示后可解除映射。
+
+本机启动方式（选用空闲盘符 `R:`）：
+
+```powershell
+if (Test-Path 'R:\') { throw '请选择未占用的盘符。' }
+subst R: 'D:\计图\ForceGrow'
+if ($LASTEXITCODE -ne 0) { throw '盘符映射失败。' }
+Push-Location 'R:\'
+try {
+    .\.venv\Scripts\python.exe -m scripts.ggui_demo
+} finally {
+    Pop-Location
+    subst R: /D
+}
+```
+
+只保存一帧时，在启动命令后加 `--screenshot docs/figures/ggui_demo.png`。
