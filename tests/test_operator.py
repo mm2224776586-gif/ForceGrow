@@ -2,12 +2,14 @@
 
 import numpy as np
 import pytest
+import taichi as ti
 from scipy import sparse
 
 from forcegrow import config
 from forcegrow.fem.grid import Grid
 from forcegrow.fem.hex8 import hex8_k0
 from forcegrow.fem.operator import build_diag, element_energy, matvec
+from forcegrow.fem.residual import ResidualOperator
 
 
 def element_dofs(grid: Grid) -> np.ndarray:
@@ -71,3 +73,21 @@ def test_operator_matches_sparse_reference(arch: str, precision: str, limit: flo
         error = np.linalg.norm(result - reference) / np.linalg.norm(reference)
         print(f"{arch}/{precision} {name} relative error: {error:.3e}")
         assert error < limit
+
+
+def test_true_residual_with_small_strains_on_cuda() -> None:
+    """Resolve small elastic forces superimposed on a large rigid displacement."""
+    config.init("cuda", "f32")
+    grid = Grid(8, 4, 3)
+    grid.rho_phys.fill(1)
+    x, y, z = np.indices(grid.node_shape, dtype=np.float64)
+    rigid = np.stack((100 - y, 50 + x, 0 * z), axis=-1)
+    u = rigid + np.random.default_rng(73).normal(0, 1e-5, rigid.shape)
+    high = u.astype(np.float32)
+    grid.u.from_numpy(high)
+    correction = ti.Vector.field(3, ti.f32, shape=grid.node_shape)
+    correction.from_numpy((u - high).astype(np.float32))
+    ResidualOperator(grid).apply(correction, config.EMIN, config.PENAL)
+    reference = assembled_stiffness(grid, grid.rho_phys.to_numpy()) @ u.ravel()
+    error = np.linalg.norm(grid.Ap.to_numpy().ravel() - reference) / np.linalg.norm(reference)
+    assert error < 1e-5

@@ -5,28 +5,23 @@ from math import fsum
 import numpy as np
 import pytest
 
+from cases import bridge
 from forcegrow.fem.grid import DESIGN, SOLID, VOID
 from forcegrow.geom.case import Case, Load, Support, make_case, rasterize
 from forcegrow.geom.sdf import box
 
 
-def test_bridge_geometry_rasterization() -> None:
+@pytest.mark.parametrize("channel", [False, True])
+def test_bridge_geometry_rasterization(channel: bool) -> None:
     """Use the planned bridge dimensions to verify exact cell and node counts."""
-    case = Case(
-        "bridge geometry",
-        (96, 32, 16),
-        solid=[box((0, 12, 0), (96, 14, 16))],
-        void=[box((32, 0, 0), (64, 12, 16))],
-        supports=[
-            Support(box((0, 0, 0), (0, 12, 16))),
-            Support(box((96, 0, 0), (96, 12, 16))),
-        ],
-        loads=[Load(box((4, 14, 0), (92, 14, 16)), (0, -1, 0))],
-    )
+    case = bridge.build_b() if channel else bridge.build_a()
     mask, free, force = rasterize(case)
 
     counts = np.bincount(mask.ravel(), minlength=3)
-    np.testing.assert_array_equal(counts, [39936, 3072, 6144])
+    np.testing.assert_array_equal(counts, [39936, 3072, 6144] if channel else [46080, 3072, 0])
+    assert case.vol_box_frac == 0.06
+    assert np.all(mask[:, 12:14, :] == SOLID)
+    assert np.all(mask[32:64, :12, :] == (VOID if channel else DESIGN))
     assert np.count_nonzero(free[..., 0] == 0) == 442
     assert np.count_nonzero(force[..., 1]) == 1513
     total = tuple(fsum(force[..., component].ravel()) for component in range(3))

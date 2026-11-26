@@ -7,6 +7,7 @@ import taichi as ti
 from forcegrow import config
 from forcegrow.fem.grid import Grid
 from forcegrow.fem.operator import build_diag, matvec
+from forcegrow.fem.residual import ResidualOperator
 
 
 @ti.func
@@ -109,15 +110,17 @@ class PCGState:
         self._rz = 0.0
         self._load_squared = 0.0
         self.displacement_correction = None
+        self._residual_operator = None
         if grid.u.dtype == ti.f32:
             self.displacement_correction = ti.Vector.field(3, dtype=ti.f32, shape=grid.node_shape)
+            self._residual_operator = ResidualOperator(grid)
 
     def _restart_search(self) -> None:
         grid = self.grid
-        matvec(
-            grid, grid.u, grid.Ap, correction=self.displacement_correction,
-            emin=self.emin, penal=self.penal,
-        )
+        if self._residual_operator is None:
+            matvec(grid, grid.u, grid.Ap, emin=self.emin, penal=self.penal)
+        else:
+            self._residual_operator.apply(self.displacement_correction, self.emin, self.penal)
         self._rz, residual_squared, self._load_squared = map(float, _initialize_search(grid))
         if not isfinite(residual_squared + self._load_squared):
             raise RuntimeError("PCG encountered a non-finite initial residual.")

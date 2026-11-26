@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from cases import cantilever
+from cases import bridge, cantilever
 from forcegrow import config
 from forcegrow.fem.grid import DESIGN, Grid
 from forcegrow.geom.case import Case, make_case
@@ -20,7 +20,10 @@ from forcegrow.geom.mesh_post import (
 )
 from forcegrow.opt.simp import IterationStats, Optimizer
 
-_BUILDERS = {"cantilever": cantilever.build}
+_BUILDERS = {
+    "cantilever": cantilever.build, "bridge_a": bridge.build_a,
+    "bridge_b": bridge.build_b, "bridge_b_wide": bridge.build_wide,
+}
 
 
 def _frame(grid: Grid) -> np.ndarray:
@@ -87,6 +90,14 @@ def _run(case: Case, scale: float, out: Path, stride: int) -> None:
             "signed_volume": signed_volume(mesh),
         },
     }
+    case_data["final_material_volume"] = float(grid.rho_phys.to_numpy().sum(dtype=np.float64))
+    if case.name in ("bridge_a", "bridge_b", "bridge_b_wide"):
+        deck_top = round(14 * scale)
+        vertical = grid.u.to_numpy()[:, deck_top, :, 1].astype(np.float64)
+        low = optimizer.pcg.displacement_correction
+        if low is not None:
+            vertical += low.to_numpy()[:, deck_top, :, 1]
+        case_data["max_deck_vertical_displacement"] = float(np.abs(vertical).max())
     it, costs, volumes, changes, pcg_iters = zip(*metadata, strict=True)
     out.mkdir(parents=True, exist_ok=True)
     # Stage all outputs before replacing the corresponding files in out.
