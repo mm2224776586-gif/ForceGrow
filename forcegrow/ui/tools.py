@@ -60,3 +60,86 @@ class SupportBrush:
                 nodes = np.argwhere(np.all(self.grid.free.to_numpy() == 0, axis=-1))
                 self.stable = len(nodes) >= 3 and np.linalg.matrix_rank(nodes - nodes[0]) >= 2
         return changed
+
+
+class DraggableLoad:
+    """Store the bridge load footprint and its resultant arrow in world coordinates."""
+
+    directions = {"-Y": (0, -1, 0), "+Y": (0, 1, 0), "-X": (-1, 0, 0),
+                  "+X": (1, 0, 0), "-Z": (0, 0, -1), "+Z": (0, 0, 1)}
+
+    def __init__(self, grid: Grid) -> None:
+        self.grid = grid
+        self.original_force = grid.f.to_numpy()
+        self.initial_nodes = np.argwhere(self.original_force[..., 1] != 0)
+        self.arrow = ti.Vector.field(3, ti.f32, shape=10)
+        self.mask = grid.mask.to_numpy()
+        self.reset()
+
+    def reset(self) -> None:
+        """Restore the original distributed bridge load."""
+        self.grid.f.from_numpy(self.original_force)
+        self.nodes = self.initial_nodes
+        self.center = self.nodes.mean(axis=0)
+        self.normal = np.array([0, 1, 0])
+        self.direction = "-Y"
+        self.magnitude = float(np.float32(-self.original_force[..., 1].sum(dtype=np.float64)))
+        self.distributed = True
+        self._update_arrow()
+
+    def move(self, center: tuple[float, float, float], normal: tuple[int, int, int]) -> bool:
+        """Replace the footprint with solid-adjacent nodes within two grid units."""
+        center = np.asarray(center, dtype=float)
+        # DDA returns f32 intersection distances. Preserve footprint symmetry
+        # when a grid-aligned hit rounds a few millionths away from a node.
+        nearest = np.rint(center)
+        center = np.where(np.abs(center - nearest) <= 1e-5, nearest, center)
+        offsets = np.indices((5, 5, 5)).reshape(3, -1).T - 2
+        nodes = np.floor(center).astype(int) + offsets
+        nodes = nodes[(np.sum((nodes - center)**2, axis=1) <= 4) &
+                      ((nodes >= 0) & (nodes < self.grid.node_shape)).all(axis=1)]
+        cells = nodes[:, None, :] - np.asarray(OFFSET)
+        valid = ((cells >= 0) & (cells < self.grid.element_shape)).all(axis=2)
+        xyz = tuple(np.clip(cells, 0, np.asarray(self.grid.element_shape) - 1).transpose(2, 0, 1))
+        solid = (self.grid.rho_phys.to_numpy()[xyz] > 0.5) | (self.mask[xyz] == SOLID)
+        nodes = nodes[np.any(valid & solid, axis=1)]
+        if not len(nodes):
+            return False
+        self.center, self.normal = center, np.asarray(normal)
+        self.distributed = False
+        self._update_arrow()
+        if np.array_equal(nodes, self.nodes):
+            return False
+        self.nodes = nodes
+        self._apply_force()
+        return True
+
+    def configure(self, magnitude: float, direction: str) -> bool:
+        """Set the total force without changing its selected nodes."""
+        if direction not in self.directions or not np.isfinite(magnitude) or magnitude <= 0:
+            raise ValueError("Expected a positive force magnitude and a signed coordinate axis.")
+        if (self.magnitude, self.direction) == (magnitude, direction):
+            return False
+        self.magnitude, self.direction = magnitude, direction
+        self._apply_force()
+        self._update_arrow()
+        return True
+
+    def _apply_force(self) -> None:
+        field = np.zeros_like(self.original_force)
+        vector = np.asarray(self.directions[self.direction]) * self.magnitude
+        field[tuple(self.nodes.T)] = vector / len(self.nodes)
+        self.grid.f.from_numpy(field)
+
+    def _update_arrow(self) -> None:
+        axis = np.asarray(self.directions[self.direction])
+        length = 3 + 2 * self.magnitude
+        tail = self.center - length * axis if axis @ self.normal < 0 else self.center
+        tip = tail + length * axis
+        side = np.roll(axis, 1)
+        other = np.cross(axis, side)
+        wings = tip - 0.32 * length * axis + 0.14 * length * np.array([side, -side, other, -other])
+        lines = np.empty((10, 3), np.float32)
+        lines[:2] = tail, tip
+        lines[2::2], lines[3::2] = tip, wings
+        self.arrow.from_numpy(lines)

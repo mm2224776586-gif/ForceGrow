@@ -15,9 +15,10 @@ from forcegrow.geom.marching_cubes import MarchingCubes
 from forcegrow.opt.simp import Optimizer
 from forcegrow.ui.camera_ray import OrbitCamera
 from forcegrow.ui.picking import pick
-from forcegrow.ui.tools import SupportBrush
+from forcegrow.ui.tools import DraggableLoad, SupportBrush
 
-_PANEL = (.02, .03, .33, .37)
+_PANEL = (.02, .03, .29, .38)
+_LOAD_PANEL = (.66, .03, .32, .23)
 
 
 class State(Enum):
@@ -38,6 +39,7 @@ class BridgeSession:
         self.initial_density = self.grid.rho.to_numpy()
         self.initial_free = self.grid.free.to_numpy()
         self.brush = SupportBrush(self.grid)
+        self.load = DraggableLoad(self.grid)
         self.pcg = self.optimizer.pcg
         self.pcg.emin, self.pcg.tol, self.pcg.max_iter = 1e-4, 1e-3, 300
         self.state = State.DIRTY
@@ -60,6 +62,7 @@ class BridgeSession:
         self.grid.free.from_numpy(self.initial_free)
         self.brush.count = self.brush.refresh()
         self.brush.stable = True
+        self.load.reset()
         self.optimizer.history.clear()
         self.state = State.DIRTY
 
@@ -70,11 +73,25 @@ class BridgeSession:
             return 0
         changed = self.brush.stamp(hit.point, erase)
         if changed:
-            if self.state == State.PAUSED:
-                self.resume_state = State.DIRTY
-            else:
-                self.state = State.DIRTY
+            self._invalidate()
         return changed
+
+    def _invalidate(self) -> None:
+        if self.state == State.PAUSED:
+            self.resume_state = State.DIRTY
+        else:
+            self.state = State.DIRTY
+
+    def load_ray(self, origin: np.ndarray, direction: np.ndarray) -> None:
+        """Move the load to a picked surface, retaining the current design and displacement."""
+        hit = pick(self.grid.rho_phys, self.grid.mask, origin, direction)
+        if hit is not None and self.load.move(hit.point, hit.normal):
+            self._invalidate()
+
+    def configure_load(self, magnitude: float, direction: str) -> None:
+        """Restart equilibrium if the load vector changed."""
+        if self.load.configure(magnitude, direction):
+            self._invalidate()
 
     def advance(self) -> bool:
         """Spend up to a 25 ms batch budget and report whether the surface changed."""
@@ -122,6 +139,7 @@ def main() -> None:
     warmed = False
     previous_cursor = None
     blocked_drag = False
+    load_tool = False
     try:
         while window.running:
             now = perf_counter()
@@ -129,13 +147,16 @@ def main() -> None:
             previous = now
             cursor = window.get_cursor_pos()
             x, y = cursor
-            left, top, width, height = _PANEL
-            over_panel = left <= x <= left + width and top <= 1 - y <= top + height
+            panels = (_PANEL, _LOAD_PANEL) if load_tool else (_PANEL,)
+            over_panel = any(left <= x <= left + width and top <= 1 - y <= top + height
+                             for left, top, width, height in panels)
             if not window.is_pressed(ti.ui.LMB):
                 previous_cursor = None
                 blocked_drag = False
             elif over_panel or window.is_pressed(ti.ui.RMB):
                 blocked_drag = True
+            elif not blocked_drag and load_tool:
+                session.load_ray(*orbit.screen_ray(cursor, window.get_window_shape()))
             elif not blocked_drag:
                 viewport = window.get_window_shape()
                 x0, y0 = previous_cursor or cursor
@@ -153,7 +174,9 @@ def main() -> None:
                     session.reset()
                     mesh = mc.display_geometry(session.grid.rho_phys, mesh)
                 panel.text(session.state.name)
-                panel.text("LMB: fix   Shift+LMB: erase")
+                load_tool = panel.checkbox("Drag load", load_tool)
+                if not load_tool:
+                    panel.text("LMB: fix   Shift+LMB: erase")
                 panel.text(f"Support nodes: {session.brush.count}")
                 if not session.brush.stable:
                     panel.text("Add non-collinear supports to solve")
@@ -162,6 +185,17 @@ def main() -> None:
                 if history:
                     panel.text(f"C {history[-1].c:.3f}   residual {history[-1].pcg_residual:.2e}")
                 panel.text(f"FPS {frames / max(now - started, 1e-6):.1f}")
+            if load_tool:
+                with gui.sub_window("Load", *_LOAD_PANEL) as panel:
+                    panel.text("LMB: place / drag load")
+                    magnitude = panel.slider_float("Magnitude", session.load.magnitude, 0.1, 3.0)
+                    direction = session.load.direction
+                    if panel.button(f"Direction: {direction}##direction"):
+                        axes = tuple(session.load.directions)
+                        direction = axes[(axes.index(direction) + 1) % len(axes)]
+                    session.configure_load(magnitude, direction)
+                    panel.text("Distributed" if session.load.distributed else
+                               f"Local load: {len(session.load.nodes)} nodes")
             if session.advance():
                 mesh = mc.display_geometry(session.grid.rho_phys, mesh)
                 steps += 1
@@ -175,6 +209,7 @@ def main() -> None:
             if session.brush.count:
                 scene.particles(session.brush.positions, radius=.23, color=(1.0, .55, .14),
                                 index_count=session.brush.count)
+            scene.lines(session.load.arrow, width=3.5, color=(1.0, .25, .23))
             canvas.set_background_color((.06, .09, .12))
             canvas.scene(scene)
             finishing = args.benchmark and warmed and perf_counter() - started >= 12

@@ -70,3 +70,36 @@ def test_support_brush_regrowth() -> None:
     session.reset()
     assert session.brush.count == initial_count
     np.testing.assert_array_equal(original_free, session.grid.free.to_numpy())
+
+
+def test_load_drag_and_reset() -> None:
+    """Local forces replace the distributed load, survive pauses, and conserve the resultant."""
+    config.init()
+    s = BridgeSession()
+    initial = s.grid.f.to_numpy()
+    s.toggle()
+    direction = np.array([0., -1., 0.])
+    for x in (24, 36):
+        s.load_ray(np.array([x, 15., 6.]), direction)
+        force = s.grid.f.to_numpy()
+        nodes = np.argwhere(force[..., 1] != 0)
+        assert len(nodes) == 22
+        assert np.all((nodes[:, 1] == 6) | (nodes[:, 1] == 7))
+        assert np.max(np.linalg.norm(nodes - [x, 7, 6], axis=1)) <= 2
+        np.testing.assert_allclose(force.sum(axis=(0, 1, 2), dtype=float), direction, atol=1e-6)
+        assert s.state == State.PAUSED and s.resume_state == State.DIRTY
+    assert not s.load.distributed
+    for name, axis in s.load.directions.items():
+        s.configure_load(2.5, name)
+        f = s.grid.f.to_numpy()
+        np.testing.assert_allclose(f.sum(axis=(0, 1, 2), dtype=float), np.array(axis)*2.5, atol=1e-6)
+        shaft = np.diff(s.load.arrow.to_numpy()[:2], axis=0)[0]
+        np.testing.assert_allclose(shaft / np.linalg.norm(shaft), axis)
+    s.load_ray(np.array([-1., -1., -1.]), direction)
+    np.testing.assert_array_equal(f, s.grid.f.to_numpy())
+    s.toggle()
+    while not s.optimizer.history:
+        s.advance()
+    s.reset()
+    np.testing.assert_array_equal(initial, s.grid.f.to_numpy())
+    assert s.load.distributed
