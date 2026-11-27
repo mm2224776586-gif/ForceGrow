@@ -171,6 +171,28 @@ class MarchingCubes:
         self._sample_density(density)
         return self._extract()
 
+    @ti.kernel
+    def _pack_display(self, vertices: ti.template(), normals: ti.template(), count: ti.i32):
+        for i in range(3 * count):
+            vertices[i] = self._vertices[i // 3, i % 3]
+            normals[i] = self._normals[i // 3]
+
+    def display_geometry(self, density: ti.Field, buffers: tuple | None) -> tuple:
+        """Reuse flat GPU display buffers, growing them only when the surface needs it."""
+        self._sample_density(density)
+        self._extract_surface()
+        count = self._count[None]
+        if count > self.capacity:
+            raise OverflowError("The extraction buffer cannot hold this surface.")
+        if buffers is None or 3 * count > buffers[0].shape[0]:
+            size = 1 << max(0, (3 * count - 1).bit_length())
+            vertices = ti.Vector.field(3, ti.f32, shape=size)
+            normals = ti.Vector.field(3, ti.f32, shape=size)
+        else:
+            vertices, normals, _ = buffers
+        self._pack_display(vertices, normals, count)
+        return vertices, normals, count * 3
+
     def from_sdf(self, values: np.ndarray) -> TriangleSoup:
         """Extract the zero surface from signed samples at the unpadded nodes."""
         field = np.ascontiguousarray(values, dtype=np.float32)

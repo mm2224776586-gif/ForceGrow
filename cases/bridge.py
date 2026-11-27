@@ -4,8 +4,10 @@ from forcegrow.geom.case import Case, Load, Support
 from forcegrow.geom.sdf import box
 
 
-def _build(scale: float, name: str, channel: tuple[int, int] | None) -> Case:
+def _build(scale: float, name: str, channel: tuple[int, int] | None, depth: int | None = None) -> Case:
     nx, ny, nz = (max(1, round(size * scale)) for size in (96, 32, 16))
+    if depth is not None:
+        nz = depth
     bottom, top = round(12 * scale), round(14 * scale)
     if bottom >= top:
         raise ValueError("Scale must resolve at least one cell through the bridge deck.")
@@ -35,6 +37,13 @@ def build_a(scale: float = 1.0) -> Case:
 def build_b(scale: float = 1.0) -> Case:
     """Build the same bridge with the middle third kept clear below the deck."""
     return _build(scale, "bridge_b", (32, 64))
+
+
+def interactive_bridge() -> Case:
+    """Build the 48×16×12 channel bridge used for interactive acceptance."""
+    case = _build(0.5, "bridge_interactive", (32, 64), depth=12)
+    case.rmin = 1.5
+    return case
 
 
 def build_wide(scale: float = 1.0) -> Case:

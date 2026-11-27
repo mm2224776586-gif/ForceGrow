@@ -239,6 +239,10 @@ class Optimizer:
             if not self.pcg.converged and self.pcg.iterations < self.pcg.max_iter:
                 yield None
         self._require_convergence()
+        yield self.finish_update(t_fem)
+
+    def finish_update(self, t_fem: float) -> IterationStats:
+        """Apply one OC step from a finished equilibrium solve and log its residual."""
         started = perf_counter()
         compliance = self._sensitivities()
         self.density_filter.backpropagate()
@@ -249,7 +253,7 @@ class Optimizer:
             pcg_residual=self.pcg.relative_residual,
         )
         self.history.append(stats)
-        yield stats
+        return stats
 
     def evaluate_compliance(self) -> float:
         """Resolve the current density and report its compliance without an OC step."""
