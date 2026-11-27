@@ -25,7 +25,8 @@ from forcegrow.viz.colormap import stress_colors
 WIDTH, HEIGHT = 1280, 520
 FPS, SECONDS = 30, 20
 _LABELS = {"bridge_a": "无航道约束", "bridge_b": "标准航道",
-           "bridge_b_wide": "加宽航道", "cantilever": "悬臂梁"}
+           "bridge_b_wide": "加宽航道", "cantilever": "悬臂梁",
+           "shelf_bracket": "书架托架", "stool": "凳子"}
 
 
 @dataclass
@@ -108,7 +109,7 @@ def render_frames(a: History, b: History) -> tuple[np.ndarray, list[bytes]]:
     background, ink, muted = "#f5f3ed", "#182b35", "#435e65"
     fig = Figure(figsize=(WIDTH / 100, HEIGHT / 100), dpi=100, facecolor=background)
     canvas = FigureCanvasAgg(fig)
-    fig.text(.045, .89, "ForceGrow   /   桥梁生长对照", fontsize=23, color=ink, weight="bold")
+    fig.text(.045, .89, "ForceGrow   /   结构生长对照", fontsize=23, color=ink, weight="bold")
     step_text = fig.text(.955, .90, "", fontsize=14, ha="right", color=muted)
     colors = [(0.13, .55, .58), (.83, .44, .20)]
     width = max(a.shape[0], b.shape[0])
@@ -125,8 +126,12 @@ def render_frames(a: History, b: History) -> tuple[np.ndarray, list[bytes]]:
         ax.set_axis_off()
         xoffset = i * shift * np.cos(np.radians(12))
         yoffset = -i * shift * np.sin(np.radians(12)) * np.sin(np.radians(14))
-        ax.set_xlim(xoffset - .08 * width, xoffset + 1.04 * width)
-        ax.set_ylim(yoffset - .13 * width, yoffset + max(a.shape[1], b.shape[1]) + .02 * width)
+        depth = max(a.shape[2], b.shape[2])
+        left_margin = max(.08 * width, depth * np.sin(np.radians(12)) + .02 * width)
+        bottom_margin = max(.13 * width, (depth + width * np.sin(np.radians(12)))
+                            * np.sin(np.radians(14)) + .02 * width)
+        ax.set_xlim(xoffset - left_margin, xoffset + 1.04 * width)
+        ax.set_ylim(yoffset - bottom_margin, yoffset + max(a.shape[1], b.shape[1]) + .02 * width)
         planes.append(ax)
     track = fig.add_axes((.045, .057, .91, .007))
     track.set_xlim(0, 1)
@@ -169,7 +174,7 @@ class Player:
         self.started = None
         self.pending = None
         self.header = f"P6\n{WIDTH} {HEIGHT}\n255\n".encode()
-        root.title("ForceGrow · 桥梁对照回放")
+        root.title("ForceGrow · 结构对照回放")
         self.view = ttk.Label(root)
         self.view.pack()
         controls = ttk.Frame(root, padding=(22, 8, 22, 14))

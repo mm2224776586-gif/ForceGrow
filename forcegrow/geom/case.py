@@ -43,6 +43,7 @@ class Case:
     vol_box_frac: float | None = None
     rmin: float = 1.5
     max_iter: int = 120
+    mm_per_cell: float = 1.0
 
 
 def make_case(builder: Callable[[float], Case], scale: float = 1.0) -> Case:

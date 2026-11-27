@@ -5,7 +5,7 @@ from math import fsum
 import numpy as np
 import pytest
 
-from cases import bridge
+from cases import bridge, shelf_bracket, stool
 from forcegrow.fem.grid import DESIGN, SOLID, VOID
 from forcegrow.geom.case import Case, Load, Support, make_case, rasterize
 from forcegrow.geom.sdf import box
@@ -45,6 +45,32 @@ def test_case_precedence_and_dof_union() -> None:
     mask, free, _ = rasterize(case)
     np.testing.assert_array_equal(mask[:, 0, 0], [DESIGN, SOLID, VOID, VOID])
     np.testing.assert_array_equal(free[:, 0, 0, :], [[0, 0, 1], [0, 0, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1]])
+
+
+@pytest.mark.parametrize("name", ["shelf_bracket", "stool"])
+def test_furniture_boundaries(name: str) -> None:
+    """Check all fixed nodes, passive cells and loaded nodes against the specification."""
+    case = shelf_bracket.build() if name == "shelf_bracket" else stool.build()
+    mask, free, force = rasterize(case)
+    fixed = np.zeros(free.shape[:-1], dtype=bool)
+    loaded = np.zeros_like(fixed)
+    solid = np.zeros(case.res, dtype=bool)
+    if name == "shelf_bracket":
+        assert case.res == (40, 40, 8) and case.mm_per_cell == 3
+        fixed[0, 4:11, 2:7] = fixed[0, 30:37, 2:7] = True
+        loaded[30:, 40, :] = True
+        solid[:2, :, :] = solid[:, 38:, :] = True
+    else:
+        assert case.res == (40, 36, 40)
+        for x in (0, 36):
+            for z in (0, 36):
+                fixed[x:x + 5, 0, z:z + 5] = True
+        loaded[:, 36, :] = True
+        solid[:, 34:, :] = True
+    np.testing.assert_array_equal(mask, np.where(solid, SOLID, DESIGN))
+    np.testing.assert_array_equal(free, np.broadcast_to(~fixed[..., None], free.shape))
+    np.testing.assert_allclose(force[..., 1], -loaded.astype(float) / loaded.sum(), atol=1e-15)
+    assert not np.any(force[..., [0, 2]])
 
 
 @pytest.mark.parametrize("kind", ["support", "load"])

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from cases import bridge, cantilever
+from cases import bridge, cantilever, shelf_bracket, stool
 from forcegrow import config
 from forcegrow.fem.grid import DESIGN, Grid
 from forcegrow.geom.case import Case, make_case
@@ -24,6 +24,7 @@ from forcegrow.viz.stress import solved_stress
 _BUILDERS = {
     "cantilever": cantilever.build, "bridge_a": bridge.build_a,
     "bridge_b": bridge.build_b, "bridge_b_wide": bridge.build_wide,
+    "shelf_bracket": shelf_bracket.build, "stool": stool.build,
 }
 
 
@@ -75,6 +76,7 @@ def _run(case: Case, scale: float, out: Path, stride: int) -> None:
         "name": case.name,
         "res": case.res,
         "scale": scale,
+        "mm_per_cell": case.mm_per_cell,
         "volfrac": case.volfrac,
         "vol_box_frac": case.vol_box_frac,
         "target_volume": optimizer.target_volume,
@@ -117,7 +119,7 @@ def _run(case: Case, scale: float, out: Path, stride: int) -> None:
             logger = csv.DictWriter(stream, fieldnames=[field.name for field in fields(IterationStats)])
             logger.writeheader()
             logger.writerows(asdict(stats) for stats in optimizer.history)
-        write_obj(mesh, staging / "final.obj")
+        write_obj(mesh, staging / "final.obj", mm_per_cell=case.mm_per_cell)
         (staging / "case.json").write_text(json.dumps(case_data, indent=2) + "\n", encoding="utf-8")
         for name in ("history.npz", "log.csv", "final.obj", "case.json"):
             (staging / name).replace(out / name)
