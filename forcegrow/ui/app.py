@@ -2,17 +2,22 @@
 
 import argparse
 from enum import Enum, auto
+from math import ceil, hypot
 from pathlib import Path
 from time import perf_counter
 
+import numpy as np
 import taichi as ti
 
 from cases.bridge import interactive_bridge
 from forcegrow import config
-from forcegrow.geom.case import rasterize
 from forcegrow.geom.marching_cubes import MarchingCubes
 from forcegrow.opt.simp import Optimizer
 from forcegrow.ui.camera_ray import OrbitCamera
+from forcegrow.ui.picking import pick
+from forcegrow.ui.tools import SupportBrush
+
+_PANEL = (.02, .03, .33, .37)
 
 
 class State(Enum):
@@ -31,6 +36,8 @@ class BridgeSession:
         self.optimizer = Optimizer.from_case(self.case)
         self.grid = self.optimizer.grid
         self.initial_density = self.grid.rho.to_numpy()
+        self.initial_free = self.grid.free.to_numpy()
+        self.brush = SupportBrush(self.grid)
         self.pcg = self.optimizer.pcg
         self.pcg.emin, self.pcg.tol, self.pcg.max_iter = 1e-4, 1e-3, 300
         self.state = State.DIRTY
@@ -50,18 +57,31 @@ class BridgeSession:
         self.grid.rho.from_numpy(self.initial_density)
         self.optimizer.density_filter.apply()
         self.grid.u.fill(0)
+        self.grid.free.from_numpy(self.initial_free)
+        self.brush.count = self.brush.refresh()
+        self.brush.stable = True
         self.optimizer.history.clear()
         self.state = State.DIRTY
 
+    def brush_ray(self, origin: np.ndarray, direction: np.ndarray, *, erase: bool = False) -> int:
+        """Apply one picked stamp, invalidating only a changed equilibrium system."""
+        hit = pick(self.grid.rho_phys, self.grid.mask, origin, direction)
+        if hit is None:
+            return 0
+        changed = self.brush.stamp(hit.point, erase)
+        if changed:
+            if self.state == State.PAUSED:
+                self.resume_state = State.DIRTY
+            else:
+                self.state = State.DIRTY
+        return changed
+
     def advance(self) -> bool:
         """Spend up to a 25 ms batch budget and report whether the surface changed."""
-        if self.state == State.PAUSED:
+        if self.state == State.PAUSED or not self.brush.stable:
             return False
         start = perf_counter()
         if self.state == State.DIRTY:
-            _, free, force = rasterize(self.case)
-            self.grid.free.from_numpy(free)
-            self.grid.f.from_numpy(force)
             self.optimizer.move = 0.2
             self.start_needed = True
             self.state = State.SOLVING
@@ -100,18 +120,43 @@ def main() -> None:
     frames = steps = 0
     started = previous
     warmed = False
+    previous_cursor = None
+    blocked_drag = False
     try:
         while window.running:
             now = perf_counter()
             orbit.update(window, now - previous)
             previous = now
-            with gui.sub_window("Bridge", .02, .03, .28, .31) as panel:
+            cursor = window.get_cursor_pos()
+            x, y = cursor
+            left, top, width, height = _PANEL
+            over_panel = left <= x <= left + width and top <= 1 - y <= top + height
+            if not window.is_pressed(ti.ui.LMB):
+                previous_cursor = None
+                blocked_drag = False
+            elif over_panel or window.is_pressed(ti.ui.RMB):
+                blocked_drag = True
+            elif not blocked_drag:
+                viewport = window.get_window_shape()
+                x0, y0 = previous_cursor or cursor
+                dx, dy = x - x0, y - y0
+                samples = max(1, ceil(hypot(dx * viewport[0], dy * viewport[1]) / 6))
+                erase = window.is_pressed(ti.ui.SHIFT)
+                for i in range(1, samples + 1):
+                    pos = (x0 + dx * i / samples, y0 + dy * i / samples)
+                    session.brush_ray(*orbit.screen_ray(pos, viewport), erase=erase)
+                previous_cursor = cursor
+            with gui.sub_window("Bridge", *_PANEL) as panel:
                 if panel.button("Resume" if session.state == State.PAUSED else "Pause"):
                     session.toggle()
                 if panel.button("Reset"):
                     session.reset()
                     mesh = mc.display_geometry(session.grid.rho_phys, mesh)
                 panel.text(session.state.name)
+                panel.text("LMB: fix   Shift+LMB: erase")
+                panel.text(f"Support nodes: {session.brush.count}")
+                if not session.brush.stable:
+                    panel.text("Add non-collinear supports to solve")
                 history = session.optimizer.history
                 panel.text(f"OC updates: {len(history)}")
                 if history:
@@ -127,6 +172,9 @@ def main() -> None:
             scene.point_light(pos=(15, 60, 65), color=(.82, .84, .80))
             if count:
                 scene.mesh(vertices, normals=normals, vertex_count=count, color=(.23, .70, .76))
+            if session.brush.count:
+                scene.particles(session.brush.positions, radius=.23, color=(1.0, .55, .14),
+                                index_count=session.brush.count)
             canvas.set_background_color((.06, .09, .12))
             canvas.scene(scene)
             finishing = args.benchmark and warmed and perf_counter() - started >= 12
