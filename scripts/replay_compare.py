@@ -20,6 +20,7 @@ import taichi as ti
 
 from forcegrow import config
 from forcegrow.geom.marching_cubes import MarchingCubes, TriangleSoup
+from forcegrow.viz.colormap import stress_colors
 
 WIDTH, HEIGHT = 1280, 520
 FPS, SECONDS = 30, 20
@@ -37,13 +38,18 @@ class History:
     compliance: np.ndarray
     material: np.ndarray
     surfaces: list[TriangleSoup]
+    stress: np.ndarray | None = None
+    p95: np.ndarray | None = None
 
     @classmethod
-    def load(cls, directory: Path) -> "History":
+    def load(cls, directory: Path, stress: bool = False) -> "History":
         """Extract each saved density once before opening the player."""
         info = json.loads((directory / "case.json").read_text(encoding="utf-8"))
         with np.load(directory / "history.npz", allow_pickle=False) as data:
             frames, it, c, vol = (data[key] for key in ("frames", "it", "c", "vol"))
+            if stress and not {"stress", "stress_p95"} <= set(data.files):
+                raise ValueError(f"{directory}: rerun scripts.run_case to record stress for --stress.")
+            vm, p95 = (data["stress"], data["stress_p95"]) if stress else (None, None)
         shape = tuple(info["res"])
         if (frames.shape != (len(it), *shape) or frames.dtype != np.uint8 or not len(it)
                 or it.ndim != 1 or it[0] != 0 or np.any(np.diff(it) <= 0)
@@ -69,7 +75,7 @@ class History:
             left, right = (32, 64) if name == "bridge_b" else (16, 80)
             width = round(right * info["scale"]) - round(left * info["scale"])
             label += f" · 宽 {width} 格"
-        return cls(label, shape, it, c, vol + fixed, surfaces)
+        return cls(label, shape, it, c, vol + fixed, surfaces, vm, p95)
 
     def frame_at(self, iteration: int) -> int:
         """Hold the most recent saved state when the other case advances."""
@@ -90,7 +96,7 @@ def _draw_surface(surface: TriangleSoup, offset: float, color: tuple) -> PolyCol
     shade = 0.52 + 0.48 * np.maximum(surface.normals @ light, 0)
     return PolyCollection(
         np.stack((side, up), axis=2)[order],
-        facecolors=shade[order, None] * color, edgecolors="face",
+        facecolors=(shade[:, None] * color)[order], edgecolors="face",
         linewidths=0.22, antialiaseds=True,
     )
 
@@ -133,7 +139,11 @@ def render_frames(a: History, b: History) -> tuple[np.ndarray, list[bytes]]:
         artists = []
         for i, h in enumerate((a, b)):
             j = h.frame_at(step)
-            artists.append(planes[i].add_collection(_draw_surface(h.surfaces[j], i * shift, colors[i])))
+            color = colors[i]
+            if h.stress is not None:
+                color = stress_colors(h.surfaces[j].vertices, h.stress[j], h.p95[j]).mean(axis=1)
+                planes[i].set_title(f"Von Mises   ·   P95 {h.p95[j]:.3g}", color=muted, fontsize=10)
+            artists.append(planes[i].add_collection(_draw_surface(h.surfaces[j], i * shift, color)))
             costs[i].set_text(f"柔度  {h.compliance[j]:.3f}")
             materials[i].set_text(f"总材料量  {h.material[j]:.2f}")
         step_text.set_text(f"迭代  {step:03d} / {timeline[-1]:03d}")
@@ -237,13 +247,14 @@ def main() -> None:
     parser.add_argument("left", type=Path)
     parser.add_argument("right", type=Path)
     parser.add_argument("--record", type=Path, metavar="MP4")
+    parser.add_argument("--stress", action="store_true", help="Color by each saved state's von Mises stress.")
     parser.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable for --record.")
     args = parser.parse_args()
     if args.record and not shutil.which(args.ffmpeg):
         parser.error("Recording needs FFmpeg on PATH or --ffmpeg PATH.")
     config.init()
     started = perf_counter()
-    timeline, images = render_frames(History.load(args.left), History.load(args.right))
+    timeline, images = render_frames(History.load(args.left, args.stress), History.load(args.right, args.stress))
     print(f"Cached {len(images)} display frames in {perf_counter() - started:.2f} s.", flush=True)
     if args.record:
         record(images, args.record, args.ffmpeg)

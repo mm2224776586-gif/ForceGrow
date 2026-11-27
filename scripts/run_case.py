@@ -19,6 +19,7 @@ from forcegrow.geom.mesh_post import (
     export_surface, is_watertight, signed_volume,
 )
 from forcegrow.opt.simp import IterationStats, Optimizer
+from forcegrow.viz.stress import solved_stress
 
 _BUILDERS = {
     "cantilever": cantilever.build, "bridge_a": bridge.build_a,
@@ -38,15 +39,19 @@ def _run(case: Case, scale: float, out: Path, stride: int) -> None:
     change = 0.0
     volume = float(grid.rho_phys.to_numpy()[design].sum(dtype=np.float64))
     snapshots = []
+    stress_frames, stress_scales = [], []
     metadata = []
 
     while not optimizer.done:
         index = len(optimizer.history)
-        snapshot = _frame(grid) if index % stride == 0 else None
+        density = grid.rho_phys.to_numpy() if index % stride == 0 else None
         stats = optimizer.step()
-        if snapshot is not None:
+        if density is not None:
             # The next solve measures the same density as the saved frame.
-            snapshots.append(snapshot)
+            snapshots.append(np.rint(density.clip(0, 1) * 255).astype(np.uint8))
+            vm, upper = solved_stress(optimizer, density)
+            stress_frames.append(vm)
+            stress_scales.append(upper)
             metadata.append((index, stats.c, volume, change, stats.pcg_iters))
         volume, change = stats.vol, stats.change
         if stats.it == 1 or stats.it % 10 == 0 or optimizer.done:
@@ -59,6 +64,9 @@ def _run(case: Case, scale: float, out: Path, stride: int) -> None:
     final_c = optimizer.evaluate_compliance()
     last = optimizer.history[-1]
     snapshots.append(_frame(grid))
+    vm, upper = solved_stress(optimizer, grid.rho_phys.to_numpy())
+    stress_frames.append(vm)
+    stress_scales.append(upper)
     metadata.append((last.it, final_c, volume, change, optimizer.pcg.iterations))
     surface = MarchingCubes(case.res).from_density(grid.rho_phys)
     mesh = export_surface(surface, case.solid)
@@ -103,6 +111,7 @@ def _run(case: Case, scale: float, out: Path, stride: int) -> None:
         np.savez_compressed(
             staging / "history.npz", frames=np.stack(snapshots),
             it=it, c=costs, vol=volumes, change=changes, pcg_iters=pcg_iters,
+            stress=np.stack(stress_frames), stress_p95=stress_scales,
         )
         with (staging / "log.csv").open("w", encoding="utf-8", newline="") as stream:
             logger = csv.DictWriter(stream, fieldnames=[field.name for field in fields(IterationStats)])

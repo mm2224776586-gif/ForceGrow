@@ -19,6 +19,8 @@ from forcegrow.opt.filter import DensityFilter
 from forcegrow.opt.simp import OCUpdater, Optimizer
 from forcegrow.fem.grid import DESIGN
 from forcegrow.ui.voxel_surface import VoxelSurface
+from forcegrow.viz.stress import solved_stress
+from forcegrow.viz.colormap import stress_colors
 from forcegrow.ui.camera_ray import OrbitCamera
 from forcegrow.ui.picking import pick
 from forcegrow.ui.tools import DraggableLoad, SupportBrush
@@ -57,6 +59,7 @@ class BridgeSession:
         self.box_fraction = self.case.vol_box_frac
         self.radius = self.case.rmin
         self.filters = {self.radius: (self.optimizer.density_filter, self.optimizer.oc)}
+        self.stress_frame = None
 
     def configure_design(self, fraction: float, radius: float, emin: float) -> None:
         """Apply a new budget/filter from uniform density while preserving boundary edits."""
@@ -95,6 +98,7 @@ class BridgeSession:
         self.brush.stable = True
         self.load.reset()
         self.optimizer.history.clear()
+        self.stress_frame = None
         self.state = State.DIRTY
 
     def brush_ray(self, origin: np.ndarray, direction: np.ndarray, *, erase: bool = False) -> int:
@@ -108,6 +112,7 @@ class BridgeSession:
         return changed
 
     def _invalidate(self) -> None:
+        self.stress_frame = None
         if self.state == State.PAUSED:
             self.resume_state = State.DIRTY
         else:
@@ -145,6 +150,8 @@ class BridgeSession:
         self.elapsed_fem += perf_counter() - start
         # The plan permits interactive updates at the cap. Keep the actual
         # iteration count and recomputed residual visible for that case.
+        density = self.grid.rho_phys.to_numpy()
+        self.stress_frame = (density, *solved_stress(self.optimizer, density))
         self.optimizer.finish_update(self.elapsed_fem)
         self.start_needed = True
         return True
@@ -173,6 +180,9 @@ def main() -> None:
     load_tool = False
     budget, radius_index, emin_power = 6, 1, -4
     voxel = False
+    stress_view = False
+    last_stress = stress_mesh = color_field = None
+    stress_density = ti.field(ti.f32, shape=session.case.res)
     voxels = None
     voxel_count = 0
     output = Path("results/interactive_exports")
@@ -237,6 +247,15 @@ def main() -> None:
                 panel.text(f"Active: {session.box_fraction:.0%} box  R {session.radius:g}  Emin {session.pcg.emin:g}")
             with gui.sub_window("View and files", *_OUTPUT) as panel:
                 new_voxel = panel.checkbox("Voxel view", voxel)
+                if new_voxel and not voxel:
+                    stress_view = False
+                stress_view = panel.checkbox("Von Mises stress", stress_view)
+                if stress_view:
+                    new_voxel = False
+                    if session.stress_frame is None:
+                        panel.text("Waiting for solved state")
+                    else:
+                        panel.text(f"Low: purple  High: yellow  P95 {session.stress_frame[2]:.3g}")
                 geometry_changed |= new_voxel != voxel
                 voxel = new_voxel
                 export = panel.button("Export smooth OBJ")
@@ -259,6 +278,22 @@ def main() -> None:
                 geometry_changed = True
                 steps += 1
             vertices, normals, count = mesh
+            colors = None
+            if stress_view:
+                frame = session.stress_frame
+                count = 0
+                if frame is not None:
+                    if frame is not last_stress:
+                        rho, vm, upper = frame
+                        stress_density.from_numpy(rho)
+                        stress_mesh = mc.display_geometry(stress_density, stress_mesh)
+                        points = stress_mesh[0]
+                        if color_field is None or color_field.shape != points.shape:
+                            color_field = ti.Vector.field(3, ti.f32, shape=points.shape)
+                        color_field.from_numpy(stress_colors(points.to_numpy(), vm, upper))
+                        last_stress = frame
+                    vertices, normals, count = stress_mesh
+                    colors = color_field
             if voxel:
                 if voxels is None:
                     voxels = VoxelSurface(session.case.res)
@@ -270,7 +305,8 @@ def main() -> None:
             scene.ambient_light((.5, .55, .58))
             scene.point_light(pos=(15, 60, 65), color=(.82, .84, .80))
             if count:
-                scene.mesh(vertices, normals=normals, vertex_count=count, color=(.23, .70, .76))
+                scene.mesh(vertices, normals=normals, vertex_count=count, color=(.23, .70, .76),
+                           per_vertex_color=colors)
             if session.brush.count:
                 scene.particles(session.brush.positions, radius=.23, color=(1.0, .55, .14),
                                 index_count=session.brush.count)
@@ -283,7 +319,10 @@ def main() -> None:
                     output.mkdir(parents=True, exist_ok=True)
                     if export:
                         path = output / f"bridge_{stamp}.obj"
-                        write_obj(export_surface(mc.from_density(session.grid.rho_phys), session.case.solid), path)
+                        if stress_view and session.stress_frame is None:
+                            raise ValueError("Wait for the first solved stress frame.")
+                        source = stress_density if stress_view else session.grid.rho_phys
+                        write_obj(export_surface(mc.from_density(source), session.case.solid), path)
                     if capture:
                         path = output / f"bridge_{stamp}.png"
                         window.save_image(str(path))
