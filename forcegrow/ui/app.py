@@ -2,6 +2,7 @@
 
 import argparse
 from enum import Enum, auto
+from datetime import datetime
 from math import ceil, hypot
 from pathlib import Path
 from time import perf_counter
@@ -12,13 +13,20 @@ import taichi as ti
 from cases.bridge import interactive_bridge
 from forcegrow import config
 from forcegrow.geom.marching_cubes import MarchingCubes
-from forcegrow.opt.simp import Optimizer
+from forcegrow.geom.mesh_post import export_surface
+from forcegrow.geom.export import write_obj
+from forcegrow.opt.filter import DensityFilter
+from forcegrow.opt.simp import OCUpdater, Optimizer
+from forcegrow.fem.grid import DESIGN
+from forcegrow.ui.voxel_surface import VoxelSurface
 from forcegrow.ui.camera_ray import OrbitCamera
 from forcegrow.ui.picking import pick
 from forcegrow.ui.tools import DraggableLoad, SupportBrush
 
 _PANEL = (.02, .03, .29, .38)
 _LOAD_PANEL = (.66, .03, .32, .23)
+_SETTINGS = (.02, .69, .51, .30)
+_OUTPUT = (.58, .72, .40, .27)
 
 
 class State(Enum):
@@ -46,6 +54,29 @@ class BridgeSession:
         self.resume_state = State.DIRTY
         self.elapsed_fem = 0.0
         self.start_needed = True
+        self.box_fraction = self.case.vol_box_frac
+        self.radius = self.case.rmin
+        self.filters = {self.radius: (self.optimizer.density_filter, self.optimizer.oc)}
+
+    def configure_design(self, fraction: float, radius: float, emin: float) -> None:
+        """Apply a new budget/filter from uniform density while preserving boundary edits."""
+        if not .06 <= fraction <= .25 or radius not in (1.0, 1.5, 2.0) or not 1e-6 <= emin <= .001:
+            raise ValueError("Design parameters outside the interactive range.")
+        if (fraction, radius) != (self.box_fraction, self.radius):
+            if radius not in self.filters:
+                filt = DensityFilter(self.grid, radius)
+                self.filters[radius] = filt, OCUpdater(filt)
+            self.optimizer.density_filter, self.optimizer.oc = self.filters[radius]
+            design = self.grid.mask.to_numpy() == DESIGN
+            self.optimizer.target_volume = fraction * design.size
+            self.initial_density[design] = self.optimizer.target_volume / design.sum()
+            self.grid.rho.from_numpy(self.initial_density)
+            self.optimizer.density_filter.apply()
+            self.grid.u.fill(0)
+            self.optimizer.history.clear()
+            self.box_fraction, self.radius = fraction, radius
+        self.pcg.emin = emin
+        self._invalidate()
 
     def toggle(self) -> None:
         """Suspend or resume the same iteration."""
@@ -140,6 +171,12 @@ def main() -> None:
     previous_cursor = None
     blocked_drag = False
     load_tool = False
+    budget, radius_index, emin_power = 6, 1, -4
+    voxel = False
+    voxels = None
+    voxel_count = 0
+    output = Path("results/interactive_exports")
+    notice = "results/interactive_exports"
     try:
         while window.running:
             now = perf_counter()
@@ -147,7 +184,8 @@ def main() -> None:
             previous = now
             cursor = window.get_cursor_pos()
             x, y = cursor
-            panels = (_PANEL, _LOAD_PANEL) if load_tool else (_PANEL,)
+            panels = (_PANEL, _SETTINGS, _OUTPUT) + ((_LOAD_PANEL,) if load_tool else ())
+            geometry_changed = False
             over_panel = any(left <= x <= left + width and top <= 1 - y <= top + height
                              for left, top, width, height in panels)
             if not window.is_pressed(ti.ui.LMB):
@@ -173,6 +211,7 @@ def main() -> None:
                 if panel.button("Reset"):
                     session.reset()
                     mesh = mc.display_geometry(session.grid.rho_phys, mesh)
+                    geometry_changed = True
                 panel.text(session.state.name)
                 load_tool = panel.checkbox("Drag load", load_tool)
                 if not load_tool:
@@ -185,6 +224,25 @@ def main() -> None:
                 if history:
                     panel.text(f"C {history[-1].c:.3f}   residual {history[-1].pcg_residual:.2e}")
                 panel.text(f"FPS {frames / max(now - started, 1e-6):.1f}")
+            with gui.sub_window("Design", *_SETTINGS) as panel:
+                budget = panel.slider_int("Material (% box)", budget, 6, 25)
+                radii = (1.0, 1.5, 2.0)
+                if panel.button(f"Filter radius: {radii[radius_index]}##radius"):
+                    radius_index = (radius_index + 1) % len(radii)
+                emin_power = panel.slider_int("log10 Emin", emin_power, -6, -3)
+                if panel.button("Apply (budget/filter restart density)"):
+                    session.configure_design(budget / 100, radii[radius_index], 10.0**emin_power)
+                    mesh = mc.display_geometry(session.grid.rho_phys, mesh)
+                    geometry_changed = True
+                panel.text(f"Active: {session.box_fraction:.0%} box  R {session.radius:g}  Emin {session.pcg.emin:g}")
+            with gui.sub_window("View and files", *_OUTPUT) as panel:
+                new_voxel = panel.checkbox("Voxel view", voxel)
+                geometry_changed |= new_voxel != voxel
+                voxel = new_voxel
+                export = panel.button("Export smooth OBJ")
+                capture = panel.button("Screenshot PNG")
+                panel.text(f"PCG iterations: {session.pcg.iterations}")
+                panel.text(notice)
             if load_tool:
                 with gui.sub_window("Load", *_LOAD_PANEL) as panel:
                     panel.text("LMB: place / drag load")
@@ -196,10 +254,17 @@ def main() -> None:
                     session.configure_load(magnitude, direction)
                     panel.text("Distributed" if session.load.distributed else
                                f"Local load: {len(session.load.nodes)} nodes")
-            if session.advance():
+            if not (export or capture) and session.advance():
                 mesh = mc.display_geometry(session.grid.rho_phys, mesh)
+                geometry_changed = True
                 steps += 1
             vertices, normals, count = mesh
+            if voxel:
+                if voxels is None:
+                    voxels = VoxelSurface(session.case.res)
+                if geometry_changed:
+                    voxel_count = voxels.update(session.grid.rho_phys)
+                vertices, normals, count = voxels.vertices, voxels.normals, voxel_count
             orbit.apply(camera)
             scene.set_camera(camera)
             scene.ambient_light((.5, .55, .58))
@@ -212,6 +277,19 @@ def main() -> None:
             scene.lines(session.load.arrow, width=3.5, color=(1.0, .25, .23))
             canvas.set_background_color((.06, .09, .12))
             canvas.scene(scene)
+            if export or capture:
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                try:
+                    output.mkdir(parents=True, exist_ok=True)
+                    if export:
+                        path = output / f"bridge_{stamp}.obj"
+                        write_obj(export_surface(mc.from_density(session.grid.rho_phys), session.case.solid), path)
+                    if capture:
+                        path = output / f"bridge_{stamp}.png"
+                        window.save_image(str(path))
+                    notice = path.name
+                except (OSError, ValueError, RuntimeError) as error:
+                    notice = str(error)
             finishing = args.benchmark and warmed and perf_counter() - started >= 12
             if finishing:
                 args.benchmark.mkdir(parents=True, exist_ok=True)

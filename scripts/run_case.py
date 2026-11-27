@@ -16,7 +16,7 @@ from forcegrow.geom.case import Case, make_case
 from forcegrow.geom.export import write_obj
 from forcegrow.geom.marching_cubes import MarchingCubes
 from forcegrow.geom.mesh_post import (
-    fixed_vertex_mask, is_watertight, keep_largest_component, signed_volume, taubin_smooth, weld,
+    export_surface, is_watertight, signed_volume,
 )
 from forcegrow.opt.simp import IterationStats, Optimizer
 
@@ -61,10 +61,7 @@ def _run(case: Case, scale: float, out: Path, stride: int) -> None:
     snapshots.append(_frame(grid))
     metadata.append((last.it, final_c, volume, change, optimizer.pcg.iterations))
     surface = MarchingCubes(case.res).from_density(grid.rho_phys)
-    mesh = keep_largest_component(weld(surface))
-    if not len(mesh.faces):
-        raise RuntimeError("The final density has no triangles at the 0.5 isosurface.")
-    mesh = taubin_smooth(mesh, locked=fixed_vertex_mask(mesh.vertices, case.solid))
+    mesh = export_surface(surface, case.solid)
 
     case_data = {
         "name": case.name,

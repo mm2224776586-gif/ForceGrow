@@ -107,6 +107,14 @@ def signed_volume(mesh: Mesh) -> float:
     return float(np.einsum("ij,ij->", a, np.cross(b, c)) / 6)
 
 
+def export_surface(surface: TriangleSoup, solid: Sequence[SDF]) -> Mesh:
+    """Weld, select the main component, and smooth with fixed solid boundaries."""
+    mesh = keep_largest_component(weld(surface))
+    if not len(mesh.faces):
+        raise ValueError("No triangles at the 0.5 isosurface.")
+    return taubin_smooth(mesh, locked=fixed_vertex_mask(mesh.vertices, solid))
+
+
 def vertex_normals(mesh: Mesh) -> np.ndarray:
     """Compute normalized area-weighted vertex normals."""
     vertices = mesh.vertices.astype(np.float64, copy=False)
