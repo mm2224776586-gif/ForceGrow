@@ -27,10 +27,15 @@ def von_mises(rho: np.ndarray, u: np.ndarray, correction: np.ndarray | None,
     return vm * (emin + rho**penal * (config.E0 - emin))
 
 
-def solved_stress(opt: Optimizer, rho: np.ndarray) -> tuple[np.ndarray, float]:
-    """Pair the solved displacement with its own physical density and solid-cell P95."""
+def solved_stress(
+    opt: Optimizer, rho: np.ndarray, *, region: np.ndarray | None = None,
+) -> tuple[np.ndarray, float]:
+    """Pair solved displacement with its density and compute P95 in the selected region."""
     low = opt.pcg.displacement_correction
     vm = von_mises(rho, opt.grid.u.to_numpy(), low.to_numpy() if low is not None else None,
                    opt.pcg.emin, opt.pcg.penal)
-    material = vm[rho > .5]
+    solid = rho > .5
+    if region is not None:
+        solid &= region
+    material = vm[solid]
     return vm, float(np.percentile(material, 95)) if material.size else 0.0

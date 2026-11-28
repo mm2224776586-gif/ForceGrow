@@ -18,9 +18,9 @@ from forcegrow.geom.export import write_obj
 from forcegrow.opt.filter import DensityFilter
 from forcegrow.opt.simp import OCUpdater, Optimizer
 from forcegrow.fem.grid import DESIGN
+from forcegrow.ui.surface import SurfaceDisplay
 from forcegrow.ui.voxel_surface import VoxelSurface
 from forcegrow.viz.stress import solved_stress
-from forcegrow.viz.colormap import stress_colors
 from forcegrow.ui.camera_ray import OrbitCamera
 from forcegrow.ui.picking import pick
 from forcegrow.ui.tools import DraggableLoad, SupportBrush
@@ -42,10 +42,11 @@ class State(Enum):
 class BridgeSession:
     """Own the interactive solve and retain its partial PCG state while paused."""
 
-    def __init__(self) -> None:
-        self.case = interactive_bridge()
+    def __init__(self, high_res: bool = False) -> None:
+        self.case = interactive_bridge(high_res)
         self.optimizer = Optimizer.from_case(self.case)
         self.grid = self.optimizer.grid
+        self.design_mask = self.grid.mask.to_numpy() == DESIGN
         self.initial_density = self.grid.rho.to_numpy()
         self.initial_free = self.grid.free.to_numpy()
         self.brush = SupportBrush(self.grid)
@@ -70,7 +71,7 @@ class BridgeSession:
                 filt = DensityFilter(self.grid, radius)
                 self.filters[radius] = filt, OCUpdater(filt)
             self.optimizer.density_filter, self.optimizer.oc = self.filters[radius]
-            design = self.grid.mask.to_numpy() == DESIGN
+            design = self.design_mask
             self.optimizer.target_volume = fraction * design.size
             self.initial_density[design] = self.optimizer.target_volume / design.sum()
             self.grid.rho.from_numpy(self.initial_density)
@@ -151,7 +152,7 @@ class BridgeSession:
         # The plan permits interactive updates at the cap. Keep the actual
         # iteration count and recomputed residual visible for that case.
         density = self.grid.rho_phys.to_numpy()
-        self.stress_frame = (density, *solved_stress(self.optimizer, density))
+        self.stress_frame = (density, *solved_stress(self.optimizer, density, region=self.design_mask))
         self.optimizer.finish_update(self.elapsed_fem)
         self.start_needed = True
         return True
@@ -161,16 +162,18 @@ def main() -> None:
     """Open the bridge window and optionally measure its live presentation rate."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--benchmark", type=Path, help="Save a screenshot and measure 12 seconds.")
+    parser.add_argument("--standard-res", action="store_true", help="Use the 48×16×12 grid.")
     args = parser.parse_args()
     config.init()
-    session = BridgeSession()
+    session = BridgeSession() if args.standard_res else BridgeSession(True)
     mc = MarchingCubes(session.case.res)
-    mesh = mc.display_geometry(session.grid.rho_phys, None)
+    mesh, stress_mesh = SurfaceDisplay(), SurfaceDisplay()
     window = ti.ui.Window("ForceGrow | Interactive bridge", (960, 540),
                           vsync=False)
     canvas, scene, gui = window.get_canvas(), window.get_scene(), window.get_gui()
     camera = ti.ui.Camera()
-    orbit = OrbitCamera((24, 6, 6), 52, yaw=0.24, pitch=0.27)
+    nx, ny, nz = session.case.res
+    orbit = OrbitCamera((nx / 2, ny * .37, nz / 2), nx * 1.08, yaw=.35, pitch=-.26)
     previous = perf_counter()
     frames = steps = 0
     started = previous
@@ -181,7 +184,7 @@ def main() -> None:
     budget, radius_index, emin_power = 6, 1, -4
     voxel = False
     stress_view = False
-    last_stress = stress_mesh = color_field = None
+    last_stress = None
     stress_density = ti.field(ti.f32, shape=session.case.res)
     voxels = None
     voxel_count = 0
@@ -195,7 +198,8 @@ def main() -> None:
             cursor = window.get_cursor_pos()
             x, y = cursor
             panels = (_PANEL, _SETTINGS, _OUTPUT) + ((_LOAD_PANEL,) if load_tool else ())
-            geometry_changed = False
+            geometry_changed = frames == 0
+            previous_mode = voxel, stress_view
             over_panel = any(left <= x <= left + width and top <= 1 - y <= top + height
                              for left, top, width, height in panels)
             if not window.is_pressed(ti.ui.LMB):
@@ -220,7 +224,6 @@ def main() -> None:
                     session.toggle()
                 if panel.button("Reset"):
                     session.reset()
-                    mesh = mc.display_geometry(session.grid.rho_phys, mesh)
                     geometry_changed = True
                 panel.text(session.state.name)
                 load_tool = panel.checkbox("Drag load", load_tool)
@@ -242,7 +245,6 @@ def main() -> None:
                 emin_power = panel.slider_int("log10 Emin", emin_power, -6, -3)
                 if panel.button("Apply (budget/filter restart density)"):
                     session.configure_design(budget / 100, radii[radius_index], 10.0**emin_power)
-                    mesh = mc.display_geometry(session.grid.rho_phys, mesh)
                     geometry_changed = True
                 panel.text(f"Active: {session.box_fraction:.0%} box  R {session.radius:g}  Emin {session.pcg.emin:g}")
             with gui.sub_window("View and files", *_OUTPUT) as panel:
@@ -255,7 +257,7 @@ def main() -> None:
                     if session.stress_frame is None:
                         panel.text("Waiting for solved state")
                     else:
-                        panel.text(f"Low: purple  High: yellow  P95 {session.stress_frame[2]:.3g}")
+                        panel.text(f"Design P95 {session.stress_frame[2]:.3g}   Purple to yellow")
                 geometry_changed |= new_voxel != voxel
                 voxel = new_voxel
                 export = panel.button("Export smooth OBJ")
@@ -274,11 +276,9 @@ def main() -> None:
                     panel.text("Distributed" if session.load.distributed else
                                f"Local load: {len(session.load.nodes)} nodes")
             if not (export or capture) and session.advance():
-                mesh = mc.display_geometry(session.grid.rho_phys, mesh)
                 geometry_changed = True
                 steps += 1
-            vertices, normals, count = mesh
-            colors = None
+            geometry_changed |= previous_mode != (voxel, stress_view)
             if stress_view:
                 frame = session.stress_frame
                 count = 0
@@ -286,27 +286,32 @@ def main() -> None:
                     if frame is not last_stress:
                         rho, vm, upper = frame
                         stress_density.from_numpy(rho)
-                        stress_mesh = mc.display_geometry(stress_density, stress_mesh)
-                        points = stress_mesh[0]
-                        if color_field is None or color_field.shape != points.shape:
-                            color_field = ti.Vector.field(3, ti.f32, shape=points.shape)
-                        color_field.from_numpy(stress_colors(points.to_numpy(), vm, upper))
+                        stress_mesh.update(mc.from_density(stress_density), session.case.solid, (vm, upper))
                         last_stress = frame
-                    vertices, normals, count = stress_mesh
-                    colors = color_field
-            if voxel:
+                    count = stress_mesh.count
+            elif voxel:
                 if voxels is None:
                     voxels = VoxelSurface(session.case.res)
                 if geometry_changed:
                     voxel_count = voxels.update(session.grid.rho_phys)
-                vertices, normals, count = voxels.vertices, voxels.normals, voxel_count
+                count = voxel_count
+            else:
+                if geometry_changed:
+                    mesh.update(mc.from_density(session.grid.rho_phys), session.case.solid)
+                count = mesh.count
             orbit.apply(camera)
             scene.set_camera(camera)
             scene.ambient_light((.5, .55, .58))
             scene.point_light(pos=(15, 60, 65), color=(.82, .84, .80))
+            scene.point_light(pos=(nx * .7, -ny, nz * 2), color=(.60, .64, .68))
             if count:
-                scene.mesh(vertices, normals=normals, vertex_count=count, color=(.23, .70, .76),
-                           per_vertex_color=colors)
+                if stress_view:
+                    stress_mesh.draw(scene)
+                elif voxel:
+                    scene.mesh(voxels.vertices, normals=voxels.normals, vertex_count=count,
+                               color=(.23, .70, .76))
+                else:
+                    mesh.draw(scene)
             if session.brush.count:
                 scene.particles(session.brush.positions, radius=.23, color=(1.0, .55, .14),
                                 index_count=session.brush.count)

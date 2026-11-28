@@ -4,11 +4,17 @@ from forcegrow.geom.case import Case, Load, Support
 from forcegrow.geom.sdf import box
 
 
-def _build(scale: float, name: str, channel: tuple[int, int] | None, depth: int | None = None) -> Case:
-    nx, ny, nz = (max(1, round(size * scale)) for size in (96, 32, 16))
+def _build(
+    scale: float, name: str, channel: tuple[int, int] | None, depth: int | None = None,
+    vertical_scale: float | None = None,
+) -> Case:
+    nx, nz = (max(1, round(size * scale)) for size in (96, 16))
     if depth is not None:
         nz = depth
-    bottom, top = round(12 * scale), round(14 * scale)
+    if vertical_scale is None:
+        vertical_scale = scale
+    ny = max(1, round(32 * vertical_scale))
+    bottom, top = round(12 * vertical_scale), round(14 * vertical_scale)
     if bottom >= top:
         raise ValueError("Scale must resolve at least one cell through the bridge deck.")
     margin = round(4 * scale)
@@ -39,9 +45,10 @@ def build_b(scale: float = 1.0) -> Case:
     return _build(scale, "bridge_b", (32, 64))
 
 
-def interactive_bridge() -> Case:
-    """Build the 48×16×12 channel bridge used for interactive acceptance."""
-    case = _build(0.5, "bridge_interactive", (32, 64), depth=12)
+def interactive_bridge(high_res: bool = False) -> Case:
+    """Build the standard interactive bridge or its 64×24×16 test variant."""
+    case = (_build(2 / 3, "bridge_interactive", (32, 64), depth=16, vertical_scale=.75)
+            if high_res else _build(.5, "bridge_interactive", (32, 64), depth=12))
     case.rmin = 1.5
     case.max_iter = 120
     case.continuation = False
