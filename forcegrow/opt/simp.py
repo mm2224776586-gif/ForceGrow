@@ -137,6 +137,7 @@ class IterationStats:
     t_fem: float
     t_total: float
     pcg_residual: float
+    penal: float
 
 
 class Optimizer:
@@ -151,6 +152,7 @@ class Optimizer:
         rmin: float = 1.5,
         move: float = 0.2,
         max_iter: int = 120,
+        continuation: bool = False,
     ) -> None:
         if max_iter < 1:
             raise ValueError("max_iter must be positive.")
@@ -176,7 +178,8 @@ class Optimizer:
         self.density_filter = DensityFilter(grid, rmin)
         self.density_filter.apply()
         self.oc = OCUpdater(self.density_filter)
-        self.pcg = PCGState(grid)
+        self.pcg = PCGState(grid, penal=1.0 if continuation else config.PENAL)
+        self._stage_steps = 0
 
     @classmethod
     def from_case(cls, case: Case) -> "Optimizer":
@@ -195,13 +198,16 @@ class Optimizer:
             vol_box_frac=case.vol_box_frac,
             rmin=case.rmin,
             max_iter=case.max_iter,
+            continuation=case.continuation,
         )
 
     @property
     def done(self) -> bool:
         """Return whether the change criterion or outer iteration limit was reached."""
         return len(self.history) >= self.max_iter or (
-            bool(self.history) and self.history[-1].change < 0.01
+            bool(self.history)
+            and self.history[-1].penal == config.PENAL
+            and self.history[-1].change < 0.01
         )
 
     def _require_convergence(self) -> None:
@@ -229,6 +235,11 @@ class Optimizer:
             raise RuntimeError("The optimization is already complete.")
         if batch_size < 1:
             raise ValueError("batch_size must be positive.")
+        if self.pcg.penal < config.PENAL and self._stage_steps and (
+            self._stage_steps >= 20 or self.history[-1].change < 0.01
+        ):
+            self.pcg.penal += 0.5
+            self._stage_steps = 0
         started = perf_counter()
         self.pcg.start()
         t_fem = perf_counter() - started
@@ -251,8 +262,10 @@ class Optimizer:
             it=len(self.history) + 1, c=compliance, vol=volume, change=change,
             pcg_iters=self.pcg.iterations, t_fem=t_fem, t_total=t_fem + perf_counter() - started,
             pcg_residual=self.pcg.relative_residual,
+            penal=self.pcg.penal,
         )
         self.history.append(stats)
+        self._stage_steps += 1
         return stats
 
     def evaluate_compliance(self) -> float:

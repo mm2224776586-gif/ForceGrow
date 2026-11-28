@@ -24,6 +24,7 @@ def build(scale: float = 1.0) -> Case:
         volfrac=0.3,
         rmin=1.5 * scale,
         max_iter=120,
+        continuation=False,
     )
 
 

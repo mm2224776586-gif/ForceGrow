@@ -5,8 +5,9 @@ import pytest
 
 from forcegrow import config
 from forcegrow.fem.grid import DESIGN, SOLID, VOID, Grid
+from forcegrow.geom.case import Case
 from forcegrow.opt.filter import DensityFilter
-from forcegrow.opt.simp import OCUpdater
+from forcegrow.opt.simp import OCUpdater, Optimizer
 
 
 def test_oc_respects_filtered_volume_move_and_passive_cells() -> None:
@@ -50,6 +51,16 @@ def test_oc_respects_filtered_volume_move_and_passive_cells() -> None:
     density_filter.apply()
     np.testing.assert_array_equal(grid.rho_phys.to_numpy(), physical)
     print(f"OC volume relative error: {relative_error:.3e}; max move: {change:.6f}")
+
+
+def test_continuation_does_not_stop_at_an_intermediate_penalty() -> None:
+    """Use a zero-load case to trigger the density-change rule at each stage."""
+    config.init("cpu", "f64")
+    optimum = Optimizer.from_case(Case("unloaded", (2, 2, 2)))
+    while not optimum.done:
+        optimum.step()
+    assert [item.penal for item in optimum.history] == [1.0, 1.0, 1.0, 1.5, 2.0, 2.5, 3.0]
+    assert optimum.history[-1].change < 0.01
 
 
 def test_oc_leaves_grid_intact_when_target_is_infeasible() -> None:

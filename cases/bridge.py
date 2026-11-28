@@ -43,6 +43,8 @@ def interactive_bridge() -> Case:
     """Build the 48×16×12 channel bridge used for interactive acceptance."""
     case = _build(0.5, "bridge_interactive", (32, 64), depth=12)
     case.rmin = 1.5
+    case.max_iter = 120
+    case.continuation = False
     return case
 
 
