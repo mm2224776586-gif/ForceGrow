@@ -8,6 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
+from scipy.ndimage import zoom
+import taichi as ti
 
 from cases import bridge, bridge_deck, cantilever, shelf_bracket, stool
 from forcegrow import config
@@ -16,8 +18,9 @@ from forcegrow.geom.case import Case, make_case
 from forcegrow.geom.export import write_obj
 from forcegrow.geom.marching_cubes import MarchingCubes
 from forcegrow.geom.mesh_post import (
-    export_surface, is_watertight, signed_volume,
+    Mesh, export_surface, is_watertight, signed_volume,
 )
+from forcegrow.geom.sdf import SDF
 from forcegrow.opt.simp import IterationStats, Optimizer
 from forcegrow.viz.stress import solved_stress
 
@@ -62,7 +65,22 @@ def _load_seed(optimizer: Optimizer, path: Path) -> None:
         optimizer.density_filter.apply()
 
 
-def _run(case: Case, scale: float, out: Path, stride: int, seed: Path | None = None) -> None:
+def export_density_mesh(density: ti.Field, solid: list[SDF], upsample: int) -> Mesh:
+    """Extract and smooth a surface in the original grid's physical coordinates."""
+    field = density
+    if upsample > 1:
+        refined = zoom(density.to_numpy(), upsample, order=1, mode="nearest", grid_mode=True)
+        field = ti.field(ti.f32, shape=refined.shape)
+        field.from_numpy(refined)
+    surface = MarchingCubes(tuple(field.shape)).from_density(field)
+    if upsample > 1:
+        surface = replace(surface, vertices=surface.vertices / upsample)
+    return export_surface(surface, solid)
+
+
+def _run(
+    case: Case, scale: float, out: Path, stride: int, seed: Path | None = None, upsample: int = 1,
+) -> None:
     optimizer = Optimizer.from_case(case)
     if seed is not None:
         _load_seed(optimizer, seed)
@@ -102,14 +120,14 @@ def _run(case: Case, scale: float, out: Path, stride: int, seed: Path | None = N
     stress_frames.append(vm)
     stress_scales.append(upper)
     metadata.append((last.it, final_c, volume, change, optimizer.pcg.iterations, optimizer.pcg.penal))
-    surface = MarchingCubes(case.res).from_density(grid.rho_phys)
-    mesh = export_surface(surface, case.solid)
+    mesh = export_density_mesh(grid.rho_phys, case.solid, upsample)
 
     case_data = {
         "name": case.name,
         "res": case.res,
         "scale": scale,
         "mm_per_cell": case.mm_per_cell,
+        "upsample": upsample,
         "volfrac": case.volfrac,
         "vol_box_frac": case.vol_box_frac,
         "target_volume": optimizer.target_volume,
@@ -172,6 +190,8 @@ def main() -> None:
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--save-every", type=int, default=2)
+    parser.add_argument("--upsample", type=int, choices=(1, 2), default=1,
+                        help="Optionally refine the final density before surface extraction.")
     parser.add_argument("--continue-from", type=Path,
                         help="Start at p=3 from the design variables in a same-grid final.npz.")
     args = parser.parse_args()
@@ -182,7 +202,7 @@ def main() -> None:
         case = replace(case, continuation=False)
     config.init()
     out = args.out if args.out is not None else Path("results") / f"{args.case}_headless"
-    _run(case, args.scale, out, args.save_every, args.continue_from)
+    _run(case, args.scale, out, args.save_every, args.continue_from, args.upsample)
 
 
 if __name__ == "__main__":

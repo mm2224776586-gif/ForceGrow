@@ -16,5 +16,5 @@ def build(scale: float = 1.0) -> Case:
         supports=[Support(box((x, 0, z), (x + foot, 0, z + foot)))
                   for x in (0, width - foot) for z in (0, width - foot)],
         loads=[Load(box((0, height, 0), (width, height, width)), (0, -1, 0))],
-        volfrac=0.08, rmin=1.5 * scale,
+        volfrac=0.08, rmin=2.0 * scale,
     )
