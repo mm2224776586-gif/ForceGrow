@@ -1,0 +1,151 @@
+{
+  "bridge_showcase": {
+    "shape": [
+      120,
+      61,
+      20
+    ],
+    "max_iter": 6000,
+    "jacobi": {
+      "seconds": [
+        3.65907999999763,
+        3.5904349999982514,
+        3.6925938999993377
+      ],
+      "median_seconds": 3.65907999999763,
+      "steps": [
+        2590,
+        2600,
+        2600
+      ],
+      "residual": [
+        9.969825674992149e-05,
+        7.597674665087129e-05,
+        7.522519866300015e-05
+      ],
+      "compliance": [
+        1.9090288141599974,
+        1.909028182534301,
+        1.9090288579853332
+      ],
+      "tol": 0.0001,
+      "all_converged": true
+    },
+    "gmg": {
+      "seconds": [
+        1.8138319000026968,
+        1.3891825999999128,
+        1.5369118999988132
+      ],
+      "median_seconds": 1.5369118999988132,
+      "steps": [
+        280,
+        280,
+        280
+      ],
+      "residual": [
+        5.524982399286397e-05,
+        5.7288322488263915e-05,
+        5.7659271450345564e-05
+      ],
+      "compliance": [
+        1.909028447740349,
+        1.9090284556614787,
+        1.909028461997691
+      ],
+      "tol": 0.0001,
+      "all_converged": true
+    }
+  },
+  "torsion_tower": {
+    "shape": [
+      44,
+      68,
+      44
+    ],
+    "max_iter": 6000,
+    "jacobi": {
+      "seconds": [
+        1.4399344000012206,
+        1.5724205000005895,
+        1.7829014000017196
+      ],
+      "median_seconds": 1.5724205000005895,
+      "steps": [
+        1050,
+        1050,
+        1050
+      ],
+      "residual": [
+        9.464987821822043e-05,
+        9.545034811465277e-05,
+        9.517114958344741e-05
+      ],
+      "compliance": [
+        327.90496006405044,
+        327.9049934467073,
+        327.9049389291687
+      ],
+      "tol": 0.0001,
+      "all_converged": true
+    },
+    "gmg": {
+      "seconds": [
+        0.6115351000007649,
+        0.6098480000000563,
+        0.6244846000008692
+      ],
+      "median_seconds": 0.6115351000007649,
+      "steps": [
+        120,
+        120,
+        120
+      ],
+      "residual": [
+        6.664957822189345e-05,
+        6.51438642819687e-05,
+        6.61614897855168e-05
+      ],
+      "compliance": [
+        327.90498978135423,
+        327.9049750683396,
+        327.9049337992159
+      ],
+      "tol": 0.0001,
+      "all_converged": true
+    }
+  },
+  "studio": {
+    "jacobi": {
+      "method": "jacobi",
+      "shape": [
+        72,
+        37,
+        12
+      ],
+      "seconds": 31.421913800000766,
+      "ui_ticks_per_s": 22.277446385203405,
+      "new_images_per_s": 0.731973238370969,
+      "oc_per_s": 0.7001483149635356,
+      "median_fem_s": 0.77838470000097,
+      "max_residual": 0.0009989494606371249
+    },
+    "gmg": {
+      "method": "gmg",
+      "shape": [
+        72,
+        37,
+        12
+      ],
+      "seconds": 15.150013099999342,
+      "ui_ticks_per_s": 21.848165926669356,
+      "new_images_per_s": 1.4521439588722835,
+      "oc_per_s": 1.4521439588722835,
+      "median_fem_s": 0.35084954999729234,
+      "max_residual": 0.0009988481949029949
+    },
+    "initial_design": "Same trilinearly resampled full-resolution design (then recompute equilibrium), beta=2.0, rmin=1.55, p=3"
+  },
+  "device": "RTX 4060 Laptop GPU, driver 560.94, CUDA f32; f64 scalar products",
+  "timing": "Zero initial displacement; one excluded warmup; three synchronized solves per method including preconditioner setup. Studio: same preset; steps 4-25 after three warmup steps; static camera."
+}
