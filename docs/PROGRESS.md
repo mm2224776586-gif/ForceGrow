@@ -274,3 +274,10 @@ try {
 - 验收：最终柔度依次为开放上方无航道 2.85547、上承式无航道 2.93048、上承式有航道 3.20019。两项严格排序均满足。上承式两组桥下物理密度大于 0.5 的实体 IoU 为 12.61%，小于 80%。无航道在航道区形成 478 个实体单元，有航道时为 0。含桥面实际总材料量在 6021.074 至 6021.114 之间。专项测试 9 项通过。
 - 性能：上承式两组累计优化 115.87、89.88 秒，每步相对残差均小于 1e-4。柔度代表本次有限步优化的结果。
 - 复现：分别运行 `python -m scripts.run_case deck_a --out results/review_r2/deck_a`、`python -m scripts.run_case deck_b --out results/review_r2/deck_b`。运行 `python -m scripts.compare_bridge_deck results/review_r1/bridge_a results/review_r2/deck_a results/review_r2/deck_b` 输出[同视角图](figures/bridge_deck_comparison.png)和[柔度表](figures/bridge_deck_compliance.csv)。下一步 R3。
+
+## R3 热启动目标柔度与连续性 ✅ 2026-11-28
+
+- 内容：复用 T4.5 的同一偏载位置、节点力和交互求解配置。每步柔度与该次 OC 更新前的密度对齐，并额外求解末态柔度。统计从起点观察到冷启动最终柔度 105% 的时间、每步 PCG 迭代数和相邻状态中跨过 0.5 密度阈值的设计单元比例。另测施加偏载并重置前后的瞬时翻转。
+- 验收：冷启动末态柔度 4.04878，目标 4.25122。热启动首次达目标为 121 步、17.32 秒，冷启动为 40 步、9.19 秒。每步平均 PCG 迭代为 144.14、110.14。平均相邻步翻转率为 0.063%、0.103%，偏载切换瞬间分别为 0%、4.75%。逐行核对首次达到目标的条件与翻转率范围。
+- 性能与解释：达到设计变化小于 0.01 时，热／冷启动分别为 162 步、19.92 秒和 143 步、17.05 秒。本次热启动保持原形并降低逐步翻转率，达到指定柔度则较慢。计时排除可视化和统计专用 GPU 回读；热／冷有 27／16 步使用高于 1e-3 目标的交互近似解，末态残差为 6.88e-4／5.54e-4。
+- 复现：`python -m scripts.warmstart_exp`。见[四项对照曲线](figures/warmstart_r3.png)、[指标表](figures/warmstart_r3_summary.csv)和[逐步数据](figures/warmstart_r3.csv)。下一步 R4。
