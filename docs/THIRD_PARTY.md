@@ -25,3 +25,7 @@
 - 许可：BSD，保留上游版权和 [许可全文](../forcegrow/geom/LICENSE.marching_cubes)。项目仅引用查找数据，GPU 算法使用 Taichi 实现。
 
 应力配色使用上表 Matplotlib 提供的 viridis 颜色样本，以六次多项式拟合。
+
+## Blender
+
+- Blender（GNU GPL）作为外部工具执行 Cycles 渲染。本次复验使用便携版 2.79b，软件及附带许可由 Blender 的发行包提供。[Blender 官方发行目录](https://download.blender.org/release/Blender2.79/)。

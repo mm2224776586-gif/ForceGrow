@@ -346,3 +346,11 @@ try {
 - 性能：三档滤波各次优化步骤累计 18.57、69.05、113.33 秒（含各组首次求解和 OC 的编译影响，末态重算及绘图另计）。
 - 问题/备注：`rmin=1.5` 和 `2.5` 达到步数上限，柔度是实际终态比较。半径 2.5 的 Taichi 静态邻域超过 32 项，首次编译提示展开较多，实验正常完成。曲面体积是几何封闭体积，优化材料量由密度积分统计。
 - 复现：运行 `python -m scripts.ablation_filter` 和 `python -m scripts.ablation_smoothing results/review_r2/deck_b`。如无 R2 中间产物，先按 R2 命令生成 `deck_b`。[滤波截面](figures/ablation_filter.png) · [滤波数据](figures/ablation_filter.csv) · [光顺对比](figures/ablation_smoothing.png) · [光顺数据](figures/ablation_smoothing.csv)。下一步 T5.5。
+
+## T5.5 三类模型的 Cycles 渲染 ✅ 2026-11-28
+
+- 内容：`render/blender_render.py` 读取 ForceGrow OBJ，按包围盒设置正交相机，使用丝缎金属材质、地面、天空光和三盏面光。桥梁采用 R2 的上承式有航道模型，托架采用 T5.2 模型，凳子采用 R5 的两倍上采样模型。各模型在画面中独立取景。
+- 验收：Blender 日志确认三例导入 13,226、6,928、64,980 个三角形，与 OBJ 逐份计数一致。每例导出一张 1600×1000 PNG，重新解码并检查画面，桥下航道、托架斜撑和凳子四腿清晰可辨。[桥梁](figures/render_bridge.png) · [托架](figures/render_shelf_bracket.png) · [凳子](figures/render_stool.png)。
+- 性能：Blender 2.79b 的 Cycles CPU 渲染，48 样本加降噪。日志所记渲染与保存耗时依次为 13.37、13.08、15.45 秒。
+- 问题/备注：旧版 Blender 在中文路径读取色彩配置时出错。复验通过两个临时 ASCII 盘符分别访问仓库和便携工具，并使用脚本、输入、输出的绝对路径。材质节点由脚本显式创建以兼容 2.79b。现代 Blender 入口已按导入接口适配，本次实测使用 2.79b。
+- 复现：从仓库根目录运行 `& $blender -b --factory-startup --python-exit-code 1 --python (Join-Path (Get-Location).Path 'render/blender_render.py') -- bridge results/review_r2/deck_b/final.obj results/render/bridge.png`。将案例与 OBJ 替换为 `shelf_bracket` / `results/shelf_bracket/final.obj`、`stool` / `results/review_r5/final.obj` 可得到另外两张图。可选 T5.6 的托架实物打印与加载由团队另行安排。下一步 T6.1。
