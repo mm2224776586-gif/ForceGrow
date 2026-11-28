@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from cases import bridge, cantilever, shelf_bracket, stool
+from cases import bridge, bridge_deck, cantilever, shelf_bracket, stool
 from forcegrow import config
 from forcegrow.fem.grid import DESIGN, SOLID
 from forcegrow.geom.case import Case, make_case
@@ -24,6 +24,7 @@ from forcegrow.viz.stress import solved_stress
 _BUILDERS = {
     "cantilever": cantilever.build, "bridge_a": bridge.build_a,
     "bridge_b": bridge.build_b, "bridge_b_wide": bridge.build_wide,
+    "deck_a": bridge_deck.build_a, "deck_b": bridge_deck.build_b,
     "shelf_bracket": shelf_bracket.build, "stool": stool.build,
 }
 
@@ -133,7 +134,7 @@ def _run(case: Case, scale: float, out: Path, stride: int, seed: Path | None = N
         },
     }
     case_data["final_material_volume"] = float(final_density.sum(dtype=np.float64))
-    if case.name in ("bridge_a", "bridge_b", "bridge_b_wide"):
+    if case.name in ("bridge_a", "bridge_b", "bridge_b_wide", "deck_a", "deck_b"):
         deck_top = round(14 * scale)
         vertical = grid.u.to_numpy()[:, deck_top, :, 1].astype(np.float64)
         low = optimizer.pcg.displacement_correction

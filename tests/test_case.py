@@ -5,7 +5,7 @@ from math import fsum
 import numpy as np
 import pytest
 
-from cases import bridge, shelf_bracket, stool
+from cases import bridge, bridge_deck, shelf_bracket, stool
 from forcegrow.fem.grid import DESIGN, SOLID, VOID
 from forcegrow.geom.case import Case, Load, Support, make_case, rasterize
 from forcegrow.geom.sdf import box
@@ -27,6 +27,20 @@ def test_bridge_geometry_rasterization(channel: bool) -> None:
     total = tuple(fsum(force[..., component].ravel()) for component in range(3))
     assert total == (0.0, -1.0, 0.0)
     print(f"Bridge: {counts} cells [design/solid/void], 442 support nodes, total force {total}")
+
+
+def test_above_deck_clearance_changes_only_the_design_region() -> None:
+    """Verify both clearance masks and preserve material, loads and fixed DOFs."""
+    for build, reference in ((bridge_deck.build_a, bridge.build_a),
+                             (bridge_deck.build_b, bridge.build_b)):
+        deck, open_deck = build(), reference()
+        mask, free, force = rasterize(deck)
+        expected, open_free, open_force = rasterize(open_deck)
+        expected[:, 14:, :] = VOID
+        np.testing.assert_array_equal(mask, expected)
+        np.testing.assert_array_equal(free, open_free)
+        np.testing.assert_array_equal(force, open_force)
+        assert deck.vol_box_frac == open_deck.vol_box_frac
 
 
 def test_case_precedence_and_dof_union() -> None:

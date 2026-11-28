@@ -83,11 +83,14 @@ class History:
         return int(np.searchsorted(self.it, iteration, side="right") - 1)
 
 
-def _draw_surface(surface: TriangleSoup, offset: float, color: tuple) -> PolyCollection:
+def _draw_surface(
+    surface: TriangleSoup, offset: float, color: tuple, *,
+    yaw_degrees: float = 12, pitch_degrees: float = 14,
+) -> PolyCollection:
     # Shared orthographic view, with depth sorting for opaque triangle faces.
     x, y, z = surface.vertices.transpose(2, 0, 1)
     x = x + offset
-    yaw, pitch = np.radians([12, 14])
+    yaw, pitch = np.radians([yaw_degrees, pitch_degrees])
     side = x * np.cos(yaw) - z * np.sin(yaw)
     towards = x * np.sin(yaw) + z * np.cos(yaw)
     up = y * np.cos(pitch) - towards * np.sin(pitch)

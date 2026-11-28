@@ -267,3 +267,10 @@ try {
 - 性能：A、B 和 B-wide 三组优化步骤累计 138.28、132.86、131.05 秒。三组每一步及最后重算的残差均低于 1e-4，全仓 39 项测试通过。
 - 结论：保持规划的排序门槛，按 R1 的例外条款进入 R2。均匀起点和移植起点的结果都只代表有限步优化，旧柔度排序以及本轮独立起点的排序均不作为几何约束提升刚度的依据。
 - 复现：对 `bridge_a`、`bridge_b`、`bridge_b_wide` 分别执行 `python -m scripts.run_case <案例> --out results/review_r1/<案例>`。A 的继续运行追加 `--continue-from results/review_r1/bridge_b_wide/final.npz --out results/review_r1/bridge_a_from_wide`。
+
+## R2 上承式航道与桥面上方净空对照 ✅ 2026-11-28
+
+- 内容：上承式组禁用 y≥14 的设计单元，比较桥下有无标准航道。再比较开放上方的原 A 与上承式无航道，后者同时作为两组的共同基准。三例使用同一网格、支撑、分布荷载和材料预算，从均匀设计变量出发，均完成 300 步。
+- 验收：最终柔度依次为开放上方无航道 2.85547、上承式无航道 2.93048、上承式有航道 3.20019。两项严格排序均满足。上承式两组桥下物理密度大于 0.5 的实体 IoU 为 12.61%，小于 80%。无航道在航道区形成 478 个实体单元，有航道时为 0。含桥面实际总材料量在 6021.074 至 6021.114 之间。专项测试 9 项通过。
+- 性能：上承式两组累计优化 115.87、89.88 秒，每步相对残差均小于 1e-4。柔度代表本次有限步优化的结果。
+- 复现：分别运行 `python -m scripts.run_case deck_a --out results/review_r2/deck_a`、`python -m scripts.run_case deck_b --out results/review_r2/deck_b`。运行 `python -m scripts.compare_bridge_deck results/review_r1/bridge_a results/review_r2/deck_a results/review_r2/deck_b` 输出[同视角图](figures/bridge_deck_comparison.png)和[柔度表](figures/bridge_deck_compliance.csv)。下一步 R3。
