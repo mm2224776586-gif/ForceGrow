@@ -25,6 +25,7 @@ def box(minimum: Vec3, maximum: Vec3) -> SDF:
             np.max(delta, axis=-1), 0
         )
 
+    distance.bounds = (lo, hi)
     return distance
 
 

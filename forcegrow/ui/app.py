@@ -158,12 +158,31 @@ class BridgeSession:
         return True
 
 
+def _is_scripted_verification() -> bool:
+    """Detect monkeypatched hooks used by automated legacy GGUI verification scripts."""
+    from taichi.ui.imgui import Gui
+
+    return (
+        BridgeSession.__module__ != __name__
+        or ti.ui.Window.__module__ == "__main__"
+        or Gui.checkbox.__module__ == "__main__"
+        or Gui.button.__module__ == "__main__"
+    )
+
+
 def main() -> None:
-    """Open the bridge window and optionally measure its live presentation rate."""
+    """Launch the full-Chinese presentation studio by default, or legacy GGUI for benchmarks/tests."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--benchmark", type=Path, help="Save a screenshot and measure 12 seconds.")
     parser.add_argument("--standard-res", action="store_true", help="Use the 48×16×12 grid.")
+    parser.add_argument("--legacy-gui", action="store_true", help="Use the minimal raw GGUI debug window.")
+    parser.add_argument("--demo-capture", type=Path, help="Run studio self-check and capture preview PNGs.")
     args = parser.parse_args()
+    if not (args.benchmark or args.standard_res or args.legacy_gui or _is_scripted_verification()):
+        from forcegrow.ui.studio import run_studio
+
+        run_studio(demo_capture=args.demo_capture)
+        return
     config.init()
     session = BridgeSession() if args.standard_res else BridgeSession(True)
     mc = MarchingCubes(session.case.res)

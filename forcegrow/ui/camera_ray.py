@@ -26,6 +26,46 @@ class OrbitCamera:
         self.target, self.yaw, self.pitch, self.dist, self.fov_deg = self._initial
         self._previous_cursor: tuple[float, float] | None = None
 
+    def set_pose(
+        self,
+        *,
+        yaw: float | None = None,
+        pitch: float | None = None,
+        dist: float | None = None,
+        target: tuple[float, float, float] | None = None,
+    ) -> None:
+        """Jump to a preset camera orientation while respecting pitch and distance bounds."""
+        limit = radians(89.5)
+        if yaw is not None:
+            self.yaw = float(yaw)
+        if pitch is not None:
+            self.pitch = float(np.clip(pitch, -limit, limit))
+        if dist is not None and dist > 0:
+            initial_distance = self._initial[3]
+            self.dist = float(np.clip(dist, initial_distance / 20, initial_distance * 20))
+        if target is not None and len(target) == 3:
+            self.target = tuple(map(float, target))
+
+    def orbit_by(self, dx: float, dy: float) -> None:
+        """Rotate camera by normalized viewport deltas (dx right, dy up)."""
+        limit = radians(89.5)
+        self.yaw -= 2 * pi * dx
+        self.pitch = float(np.clip(self.pitch - pi * dy, -limit, limit))
+
+    def pan_by(self, dx: float, dy: float, aspect: float = 16 / 9) -> None:
+        """Translate the look-at target parallel to the image plane."""
+        _, right, up = self._basis()
+        scale = 2.0 * self.dist * tan(radians(self.fov_deg) / 2)
+        shift = -dx * scale * aspect * right - dy * scale * up
+        self.target = tuple(np.asarray(self.target, dtype=float) + shift)
+
+    def zoom_by(self, steps: float) -> None:
+        """Zoom smoothly by wheel steps (>0 zooms in, <0 zooms out)."""
+        initial_distance = self._initial[3]
+        self.dist = float(
+            np.clip(self.dist * exp(-steps * 0.12), initial_distance / 20, initial_distance * 20)
+        )
+
     def update(self, window: ti.ui.Window, dt: float) -> None:
         """Read RMB to orbit, Z/X to zoom, and F to reset."""
         if window.is_pressed("f"):

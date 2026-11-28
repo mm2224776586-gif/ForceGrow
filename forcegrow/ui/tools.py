@@ -71,8 +71,13 @@ class DraggableLoad:
     def __init__(self, grid: Grid) -> None:
         self.grid = grid
         self.original_force = grid.f.to_numpy()
-        self.initial_nodes = np.argwhere(self.original_force[..., 1] != 0)
+        nonzero = np.any(self.original_force != 0, axis=-1)
+        self.initial_nodes = np.argwhere(nonzero)
+        if not len(self.initial_nodes):
+            self.initial_nodes = np.argwhere(self.original_force[..., 1] != 0)
         self.arrow = ti.Vector.field(3, ti.f32, shape=10)
+        self.multi_arrows = ti.Vector.field(3, ti.f32, shape=60)
+        self.multi_arrow_count = 10
         self.mask = grid.mask.to_numpy()
         self.reset()
 
@@ -80,10 +85,14 @@ class DraggableLoad:
         """Restore the original distributed bridge load."""
         self.grid.f.from_numpy(self.original_force)
         self.nodes = self.initial_nodes
-        self.center = self.nodes.mean(axis=0)
+        self.center = self.nodes.mean(axis=0) if len(self.nodes) else np.zeros(3)
         self.normal = np.array([0, 1, 0])
-        self.direction = "-Y"
-        self.magnitude = float(np.float32(-self.original_force[..., 1].sum(dtype=np.float64)))
+        total = self.original_force.sum(axis=(0, 1, 2), dtype=np.float64)
+        dominant = int(np.argmax(np.abs(total)))
+        sign = "-" if total[dominant] <= 0 else "+"
+        self.direction = f"{sign}{'XYZ'[dominant]}"
+        mag = float(np.linalg.norm(total))
+        self.magnitude = float(np.float32(mag if mag > 0 else 1.0))
         self.distributed = True
         self._update_arrow()
 
@@ -131,15 +140,42 @@ class DraggableLoad:
         field[tuple(self.nodes.T)] = vector / len(self.nodes)
         self.grid.f.from_numpy(field)
 
-    def _update_arrow(self) -> None:
-        axis = np.asarray(self.directions[self.direction])
-        length = 3 + 2 * self.magnitude
-        tail = self.center - length * axis if axis @ self.normal < 0 else self.center
+    @staticmethod
+    def _single_arrow(anchor: np.ndarray, axis: np.ndarray, normal: np.ndarray, length: float) -> np.ndarray:
+        offset = 0.55 * normal if np.any(normal) else np.zeros(3)
+        base = anchor + offset
+        tail = base - length * axis if axis @ normal < 0 else base
         tip = tail + length * axis
         side = np.roll(axis, 1)
         other = np.cross(axis, side)
-        wings = tip - 0.32 * length * axis + 0.14 * length * np.array([side, -side, other, -other])
+        wings = tip - 0.30 * length * axis + 0.15 * length * np.array([side, -side, other, -other])
         lines = np.empty((10, 3), np.float32)
         lines[:2] = tail, tip
         lines[2::2], lines[3::2] = tip, wings
-        self.arrow.from_numpy(lines)
+        return lines
+
+    def _update_arrow(self) -> None:
+        axis = np.asarray(self.directions[self.direction], dtype=float)
+        span_scale = max(self.grid.element_shape) / 64.0
+        length = (4.2 + 2.4 * min(self.magnitude, 3.0)) * max(0.75, span_scale)
+        main = self._single_arrow(self.center, axis, self.normal, length)
+        self.arrow.from_numpy(main)
+
+        multi = np.zeros((60, 3), np.float32)
+        if self.distributed and len(self.nodes) >= 10:
+            xs = self.nodes[:, 0]
+            xmin, xmax = float(xs.min()), float(xs.max())
+            if xmax - xmin > 4.0:
+                anchors = [
+                    np.array([x, self.center[1], self.center[2]], dtype=float)
+                    for x in np.linspace(xmin + 0.08 * (xmax - xmin), xmax - 0.08 * (xmax - xmin), 5)
+                ]
+                sub_len = length * 0.78
+                for idx, pt in enumerate(anchors):
+                    multi[idx * 10 : (idx + 1) * 10] = self._single_arrow(pt, axis, self.normal, sub_len)
+                self.multi_arrow_count = 50
+                self.multi_arrows.from_numpy(multi)
+                return
+        multi[:10] = main
+        self.multi_arrow_count = 10
+        self.multi_arrows.from_numpy(multi)

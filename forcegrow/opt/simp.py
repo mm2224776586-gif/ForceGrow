@@ -153,12 +153,16 @@ class Optimizer:
         move: float = 0.2,
         max_iter: int = 120,
         continuation: bool = False,
+        heaviside_beta: float = 0.0,
+        symmetry: tuple[bool, bool, bool] = (False, False, False),
     ) -> None:
         if max_iter < 1:
             raise ValueError("max_iter must be positive.")
         self.grid = grid
         self.move = move
         self.max_iter = max_iter
+        self.target_beta = float(max(0.0, heaviside_beta))
+        self.symmetry = symmetry
         self.history: list[IterationStats] = []
         mask = grid.mask.to_numpy()
         design = mask == DESIGN
@@ -175,7 +179,8 @@ class Optimizer:
         dtype = np.float32 if grid.rho.dtype == ti.f32 else np.float64
         grid.rho.from_numpy(density.astype(dtype))
 
-        self.density_filter = DensityFilter(grid, rmin)
+        init_beta = (1.0 if continuation else self.target_beta) if self.target_beta > 0 else 0.0
+        self.density_filter = DensityFilter(grid, rmin, beta=init_beta)
         self.density_filter.apply()
         self.oc = OCUpdater(self.density_filter)
         self.pcg = PCGState(grid, penal=1.0 if continuation else config.PENAL)
@@ -199,16 +204,50 @@ class Optimizer:
             rmin=case.rmin,
             max_iter=case.max_iter,
             continuation=case.continuation,
+            heaviside_beta=case.heaviside_beta,
+            symmetry=case.symmetry,
         )
 
     @property
     def done(self) -> bool:
         """Return whether the change criterion or outer iteration limit was reached."""
+        beta_done = self.density_filter.beta >= self.target_beta - 1e-9
         return len(self.history) >= self.max_iter or (
             bool(self.history)
             and self.history[-1].penal == config.PENAL
+            and beta_done
             and self.history[-1].change < 0.01
         )
+
+    def seed_design(self, source: np.ndarray) -> None:
+        """Project a positive starting guess onto the current mask and material budget."""
+        grid = self.grid
+        if (source.shape != grid.element_shape or not np.all(np.isfinite(source))
+                or np.any((source < 0) | (source > 1))):
+            raise ValueError("Seed must contain finite design densities in [0, 1] on the case grid.")
+        mask = grid.mask.to_numpy()
+        design = mask == DESIGN
+        dtype = grid.rho.to_numpy().dtype
+        passive = (mask == SOLID).astype(dtype)
+        delta = np.where(design, np.maximum(source, 1e-5), 0).astype(dtype)
+
+        def apply(factor: float) -> float:
+            grid.rho.from_numpy(passive + dtype.type(factor) * delta)
+            self.density_filter.apply()
+            return grid.rho_phys.to_numpy()[design].sum(dtype=np.float64)
+
+        if apply(1.0) <= self.target_volume:
+            return
+        if apply(0.0) >= self.target_volume:
+            raise ValueError("Passive solids already fill the filtered design budget.")
+        lo, hi = 0.0, 1.0
+        for _ in range(20):
+            factor = (lo + hi) / 2
+            if apply(factor) > self.target_volume:
+                hi = factor
+            else:
+                lo = factor
+        apply(lo)
 
     def _require_convergence(self) -> None:
         if not self.pcg.converged:
@@ -222,6 +261,18 @@ class Optimizer:
             self.grid, emin=self.pcg.emin, penal=self.pcg.penal,
             correction=self.pcg.displacement_correction,
         )
+
+    def _symmetrize_gradients(self) -> None:
+        if not any(self.symmetry):
+            return
+        dc = self.grid.dc.to_numpy()
+        dv = self.grid.dv.to_numpy()
+        for axis, active in enumerate(self.symmetry):
+            if active:
+                dc = 0.5 * (dc + np.flip(dc, axis=axis))
+                dv = 0.5 * (dv + np.flip(dv, axis=axis))
+        self.grid.dc.from_numpy(dc)
+        self.grid.dv.from_numpy(dv)
 
     def step(self) -> IterationStats:
         """Apply one OC update after PCG converges and record the iteration."""
@@ -240,6 +291,14 @@ class Optimizer:
         ):
             self.pcg.penal += 0.5
             self._stage_steps = 0
+        elif (
+            self.pcg.penal >= config.PENAL
+            and self.density_filter.beta < self.target_beta
+            and self._stage_steps >= 22
+        ):
+            self.density_filter.beta = min(self.target_beta, max(2.0, self.density_filter.beta * 2.0))
+            self.density_filter.apply()
+            self._stage_steps = 0
         started = perf_counter()
         self.pcg.start()
         t_fem = perf_counter() - started
@@ -257,6 +316,7 @@ class Optimizer:
         started = perf_counter()
         compliance = self._sensitivities()
         self.density_filter.backpropagate()
+        self._symmetrize_gradients()
         change, volume = self.oc.update(self.target_volume, move=self.move)
         stats = IterationStats(
             it=len(self.history) + 1, c=compliance, vol=volume, change=change,

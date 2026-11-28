@@ -63,10 +63,10 @@ class MarchingCubes:
         return inside
 
     @ti.kernel
-    def _sample_density(self, density: ti.template()):
+    def _sample_density(self, density: ti.template(), iso: ti.f32):
         for padded in ti.grouped(self._phi):
             node = padded - 1
-            value = 0.5
+            value = iso
             if self._inside(node, ti.static(self.node_shape)):
                 total = 0.0
                 samples = 0
@@ -164,11 +164,11 @@ class MarchingCubes:
             self._copy_output(vertices, normals, edge_ids)
         return TriangleSoup(vertices, normals, edge_ids)
 
-    def from_density(self, density: ti.Field) -> TriangleSoup:
-        """Extract the 0.5 surface from a GPU cell density field."""
+    def from_density(self, density: ti.Field, iso: float = 0.5) -> TriangleSoup:
+        """Extract an isosurface from a GPU cell density field."""
         if density.shape != self.cell_shape:
             raise ValueError(f"Expected density of shape {self.cell_shape}.")
-        self._sample_density(density)
+        self._sample_density(density, iso)
         return self._extract()
 
     @ti.kernel
@@ -179,7 +179,7 @@ class MarchingCubes:
 
     def display_geometry(self, density: ti.Field, buffers: tuple | None) -> tuple:
         """Reuse flat GPU display buffers, growing them only when the surface needs it."""
-        self._sample_density(density)
+        self._sample_density(density, 0.5)
         self._extract_surface()
         count = self._count[None]
         if count > self.capacity:

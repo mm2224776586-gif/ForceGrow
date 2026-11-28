@@ -26,6 +26,12 @@
 
 应力配色使用上表 Matplotlib 提供的 viridis 颜色样本，以六次多项式拟合。
 
+## 展示版算法对照
+
+- 三级 V-cycle 采用三线性延拓、转置限制和对称平滑。粗层以平均弹性模量重离散。参考 [Amir 等的 MGCG](https://github.com/odedamir/topopt-mgcg-matlab) 和 [SPGrid Topology Optimization](https://github.com/yuanming-hu/spgrid_topo_opt)。
+- 净空约束和密度分区对照 [TopOpt_in_PETSc](https://github.com/topopt/TopOpt_in_PETSc) 和 [PyTopo3D](https://github.com/jihoonkim888/PyTopo3D)。本项目使用 SDF 掩码，并在最终网格上二分标定体积。
+- 主应力布种、方向连续性和退化特征值处理对照 [3D-TSV](https://github.com/PSLer/3D-TSV)。本项目采用双向中点积分与截断平方根管径映射。以上项目用于方法参考，新增代码独立实现。
+
 ## Blender
 
 - Blender（GNU GPL）作为外部工具执行 Cycles 渲染。本次复验使用便携版 2.79b，软件及附带许可由 Blender 的发行包提供。[Blender 官方发行目录](https://download.blender.org/release/Blender2.79/)。

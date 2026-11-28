@@ -1,9 +1,10 @@
 """Weld, measure and smooth triangle meshes on the CPU."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.ndimage import gaussian_filter, zoom
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
@@ -131,3 +132,101 @@ def is_watertight(mesh: Mesh) -> bool:
         return False
     _, counts = np.unique(_edges(mesh.faces), axis=0, return_counts=True)
     return bool(np.all(counts == 2))
+
+
+def refined_density(density: np.ndarray, mask: np.ndarray, factor: int) -> np.ndarray:
+    """Smooth in cell units, then restore the exact passive subcell values."""
+    from forcegrow.fem.grid import SOLID, VOID
+
+    if density.shape != mask.shape or factor < 2:
+        raise ValueError("Expected a matching passive mask and at least 2x refinement.")
+    fine = zoom(density, factor, order=1, mode="nearest", grid_mode=True)
+    fine = gaussian_filter(fine, sigma=0.50 * factor, mode="nearest")
+    parent = zoom(mask, factor, order=0, mode="nearest", grid_mode=True)
+    fine[parent == SOLID] = 1
+    fine[parent == VOID] = 0
+    return fine
+
+
+def _feature_locks(mesh: Mesh, solid: Sequence[SDF]) -> np.ndarray:
+    """Pin creases within one cell of an installation surface as well as the face."""
+    locked = fixed_vertex_mask(mesh.vertices, solid)
+    if not solid:
+        return locked
+    a, b, c = mesh.vertices[mesh.faces].transpose(1, 0, 2)
+    normals = np.cross(b - a, c - a)
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-20)
+    edges = _edges(mesh.faces)
+    order = np.lexsort((edges[:, 1], edges[:, 0]))
+    pairs = np.flatnonzero(np.all(edges[order[1:]] == edges[order[:-1]], axis=1))
+    first, second = order[pairs], order[pairs + 1]
+    cosine = np.sum(normals[first % len(normals)] * normals[second % len(normals)], axis=1)
+    crease = np.unique(edges[first[cosine < np.cos(np.deg2rad(40))]])
+    if crease.size:
+        locked[crease] |= fixed_vertex_mask(mesh.vertices[crease], solid, h=1.6)
+    return locked
+
+
+def _respect_clearance(mesh: Mesh, void: Sequence[SDF]) -> Mesh:
+    """Return vertices inside an analytic clearance to its boundary in grid units."""
+    vertices = mesh.vertices.copy()
+    for region in void:
+        bounds = getattr(region, "bounds", None)
+        if bounds is not None:
+            lo, hi = bounds
+            # A triangle can cut across a box corner with all its vertices outside.
+            # Put each overlapping triangle on one common exterior half-space.
+            tri = vertices[mesh.faces]
+            low = tri.min(axis=1)
+            high = tri.max(axis=1)
+            overlaps = np.all((low < hi) & (high > lo), axis=1)
+            faces = mesh.faces[overlaps]
+            shift = np.column_stack((high[overlaps] - lo, hi - low[overlaps]))
+            planes = np.argmin(shift, axis=1)
+            for axis in range(3):
+                lower = np.unique(faces[planes == axis])
+                upper = np.unique(faces[planes == axis + 3])
+                vertices[lower, axis] = np.minimum(vertices[lower, axis], lo[axis])
+                vertices[upper, axis] = np.maximum(vertices[upper, axis], hi[axis])
+            continue
+        distance = region(vertices)
+        inside = distance < 0
+        if not np.any(inside):
+            continue
+        points = vertices[inside]
+        step = 1e-4 * np.eye(3)
+        gradient = np.column_stack([(region(points + d) - region(points - d)) / 2e-4 for d in step])
+        length = np.einsum("ij,ij->i", gradient, gradient)
+        if np.any(length < 1e-10):
+            raise ValueError("Undefined normal inside a prescribed clearance.")
+        vertices[inside] -= ((distance[inside] - 1e-7) / length)[:, None] * gradient
+    return Mesh(vertices, mesh.faces)
+
+
+def calibrated_surface(
+    extract: Callable[[float], TriangleSoup], target: float, solid: Sequence[SDF], factor: int,
+    void: Sequence[SDF] = (),
+) -> tuple[Mesh, float]:
+    """Bisect on the volume of the final mesh, including all disconnected material."""
+    if target <= 0:
+        raise ValueError("A positive finite-element volume is required.")
+    lo, hi = 0.0, 1.0
+    for _ in range(22):
+        iso = (lo + hi) / 2
+        mesh = weld(extract(iso))
+        if not len(mesh.faces):
+            hi = iso
+            continue
+        mesh = Mesh(mesh.vertices / factor, mesh.faces)
+        locked = _feature_locks(mesh, solid)
+        mesh = taubin_smooth(mesh, iterations=8, locked=locked)
+        if void:
+            mesh = _respect_clearance(mesh, void)
+        volume = signed_volume(mesh)
+        if abs(volume / target - 1) < 0.005 and is_watertight(mesh):
+            return mesh, iso
+        if volume > target:
+            lo = iso
+        else:
+            hi = iso
+    raise ValueError(f"No watertight isosurface within 0.5% of {target:g} at {factor}x.")

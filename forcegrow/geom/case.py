@@ -45,6 +45,8 @@ class Case:
     max_iter: int = 300
     mm_per_cell: float = 1.0
     continuation: bool = True
+    heaviside_beta: float = 0.0
+    symmetry: tuple[bool, bool, bool] = (False, False, False)
 
 
 def make_case(builder: Callable[[float], Case], scale: float = 1.0) -> Case:

@@ -1,4 +1,4 @@
-"""Resumable Jacobi-preconditioned conjugate gradients for the free DOFs."""
+"""Resumable conjugate gradients with Jacobi or a geometric V-cycle on the free DOFs."""
 
 from math import isfinite, sqrt
 
@@ -6,6 +6,7 @@ import taichi as ti
 
 from forcegrow import config
 from forcegrow.fem.grid import Grid
+from forcegrow.fem.multigrid import GeometricMultigrid
 from forcegrow.fem.operator import build_diag, matvec
 from forcegrow.fem.residual import ResidualOperator
 
@@ -91,12 +92,16 @@ class PCGState:
         tol: float = 1e-4,
         max_iter: int = 2000,
         check_every: int = 10,
+        preconditioner: str = 'jacobi',
         emin: float = config.EMIN,
         penal: float = config.PENAL,
     ) -> None:
         if not isfinite(tol) or tol <= 0 or min(max_iter, check_every) < 1:
             raise ValueError("tol, max_iter, and check_every must be positive.")
 
+        if preconditioner not in ('jacobi', 'gmg'):
+            raise ValueError('Choose jacobi or gmg.')
+        self.multigrid = GeometricMultigrid(grid) if preconditioner == 'gmg' else None
         self.grid = grid
         self.tol = tol
         self.max_iter = max_iter
@@ -122,6 +127,9 @@ class PCGState:
         else:
             self._residual_operator.apply(self.displacement_correction, self.emin, self.penal)
         self._rz, residual_squared, self._load_squared = map(float, _initialize_search(grid))
+        if self.multigrid is not None:
+            self._rz = self.multigrid.apply()
+            grid.p.copy_from(grid.z)
         if not isfinite(residual_squared + self._load_squared):
             raise RuntimeError("PCG encountered a non-finite initial residual.")
 
@@ -144,6 +152,8 @@ class PCGState:
             self.displacement_correction.fill(0.0)
         _project_displacement(self.grid)
         build_diag(self.grid, emin=self.emin, penal=self.penal)
+        if self.multigrid is not None:
+            self.multigrid.update(self.emin, self.penal)
         self._restart_search()
         self._started = True
 
@@ -177,6 +187,8 @@ class PCGState:
                 # Verify convergence against f - K u and restart if recurrence drifted.
                 self._restart_search()
             else:
+                if self.multigrid is not None:
+                    rz = self.multigrid.apply()
                 _advance_direction(grid, rz / self._rz)
                 self._rz = rz
         return self.converged, self.iterations
