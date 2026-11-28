@@ -9,24 +9,36 @@ from forcegrow import config
 from forcegrow.fem.grid import Grid
 from forcegrow.fem.pcg import PCGState
 
-_SIZES = ((24, 8, 8), (48, 16, 16), (96, 32, 16))
+SIZES = ((24, 8, 8), (48, 16, 16), (96, 32, 16))
+
+
+def cantilever_fields(shape: tuple[int, int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the uniform physical density, free-DOF mask and nodal load."""
+    rho_phys = np.full(shape, 0.3, dtype=np.float32)
+    node_shape = tuple(size + 1 for size in shape)
+    free = np.ones((*node_shape, 3), dtype=bool)
+    free[0] = False
+    load = np.zeros(free.shape, dtype=np.float32)
+    load[-1, 0, :, 1] = -1.0
+    return rho_phys, free, load
+
+
+def cantilever_solver(rho_phys: np.ndarray, free: np.ndarray, load: np.ndarray) -> PCGState:
+    """Upload a benchmark cantilever and construct the default offline PCG solver."""
+    grid = Grid(*rho_phys.shape)
+    grid.rho.from_numpy(rho_phys)
+    grid.rho_phys.from_numpy(rho_phys)
+    grid.free.from_numpy(free.astype(np.float32))
+    grid.f.from_numpy(load)
+    return PCGState(grid)
 
 
 def _benchmark(shape: tuple[int, int, int]) -> tuple[float, int, float, bool]:
-    grid = Grid(*shape)
-    grid.rho.fill(0.3)
-    grid.rho_phys.fill(0.3)
-    free = np.ones((*grid.node_shape, 3), dtype=np.float32)
-    free[0] = 0
-    load = np.zeros_like(free)
-    load[-1, 0, :, 1] = -1.0
-    grid.free.from_numpy(free)
-    grid.f.from_numpy(load)
-    solver = PCGState(grid)
+    solver = cantilever_solver(*cantilever_fields(shape))
 
     # Warm this grid's kernels, then reset the initial guess outside the timer.
     solver.solve()
-    grid.u.fill(0.0)
+    solver.grid.u.fill(0.0)
     ti.sync()
 
     start = perf_counter()
@@ -42,7 +54,7 @@ def main() -> None:
     print("CUDA f32 | rho=0.3 | tol=1e-4 | zero displacement initial guess")
     print("| Grid | Solve (ms) | PCG iterations | Relative residual | Converged |")
     print("| --- | ---: | ---: | ---: | --- |")
-    for shape in _SIZES:
+    for shape in SIZES:
         elapsed_ms, iterations, residual, converged = _benchmark(shape)
         size = "x".join(map(str, shape))
         print(
