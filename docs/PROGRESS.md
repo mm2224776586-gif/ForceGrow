@@ -417,3 +417,10 @@ Studio 主推桥使用 72×37×12 网格。桥面至少保留两层，避免单�
 .\.venv\Scripts\python.exe -m scripts.render_stress_veins --npz results/upgrade/bridge_showcase/final.npz --obj results/upgrade/bridge_showcase/final.obj
 .\.venv\Scripts\python.exe -m scripts.render_creative_showcase
 ```
+
+## 桥梁展示清晰度与全尺寸交互（2026-11-29）
+
+- 参考开源几何查看器 [Polyscope 的出图与抗锯齿说明](https://polyscope.run/FAQ/) 和 [PBRT 的像素重建](https://pbr-book.org/4ed/Sampling_and_Reconstruction/Image_Reconstruction)。桥梁展示渲染在像素内作分层抖动采样，160 个样本中有 144 个均匀分配在 12×12 子格，其余样本在整个像素内随机取样。沿用本项目的 CUDA 渲染器。
+- 同一份 135024 面的展示桥 OBJ，原生输出从 1600×1000 提至 3200×2000。调整桥身取景、倒影留白和钢材明度后，按全部网格顶点投影测得桥身横跨画宽从 54.5%（872 像素）增至 76.5%（2449 像素）。这是屏幕空间细节的提升，原始有限元解和 OBJ 未改动。[同尺寸对照](figures/bridge_render_comparison.png) · [原生高清图](figures/render_bridge.png)
+- Studio 增加「通航拱桥（高清细节）」预设。经算例选择控件切换，在 120×61×20 全尺寸网格上完成一次 GMG-PCG 平衡和 OC 更新，残差 8.31e-4，取得 1110×786 实窗视口图。原 72×37×12 主推预设继续用于较快的编辑演示。
+- 实测生成桥梁大图耗时 18.0 秒（含模型读取、CUDA 渲染和保存），同步更新作品集海报。全仓 48 项测试通过，50 条依赖弃用警告。复现命令为 `.\.venv\Scripts\python.exe -m scripts.build_showcase --root results/upgrade --case bridge --render-only`，使用已有的已标定网格。

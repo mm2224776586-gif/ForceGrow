@@ -56,9 +56,9 @@ class PresetSpec:
     is_bridge: bool = True
 
 
-def _build_arch_interactive() -> Case:
+def _build_arch_interactive(scale: float = 0.60) -> Case:
     """Use the showcase clearance and a fixed penalty for interactive OC."""
-    case = bridge.build_showcase(0.60)
+    case = bridge.build_showcase(scale)
     case.continuation = False
     case.heaviside_beta = 2.0  # Allow material to grow in initially gray rib corridors.
     case.rmin = 1.55  # Include adjacent cells even on the smaller interactive grid.
@@ -138,6 +138,16 @@ PRESETS: tuple[PresetSpec, ...] = (
         dist_factor=1.14,
         target_y_ratio=0.42,
         is_bridge=True,
+    ),
+    PresetSpec(
+        key="bridge_detail",
+        title="通航拱桥（高清细节）",
+        subtitle="120×61×20 全尺寸网格 · 可旋转、缩放和编辑载荷",
+        builder=lambda: _build_arch_interactive(1.0),
+        yaw=0.43,
+        pitch=0.22,
+        dist_factor=1.13,
+        target_y_ratio=0.42,
     ),
     PresetSpec(
         key="bridge_deck_limit",
@@ -357,7 +367,7 @@ class StudioSession:
         self.optimizer = Optimizer.from_case(self.case)
         self.grid = self.optimizer.grid
         self.seed_description = ''
-        if spec.key == 'bridge_channel':
+        if spec.key in ('bridge_channel', 'bridge_detail'):
             results = Path(__file__).resolve().parents[2] / 'results'
             self.seed_description = _seed_arch(self.optimizer, self.case, results)
         self.initial_mask = self.grid.mask.to_numpy().copy()
@@ -370,7 +380,7 @@ class StudioSession:
         self.brush = SupportBrush(self.grid)
         self.load = DraggableLoad(self.grid)
         self.pcg = self.optimizer.pcg
-        if spec.key == 'bridge_channel':
+        if spec.key in ('bridge_channel', 'bridge_detail'):
             self.pcg.multigrid = GeometricMultigrid(self.grid)
         self.gmg = self.pcg.multigrid
         self.epoch = 0

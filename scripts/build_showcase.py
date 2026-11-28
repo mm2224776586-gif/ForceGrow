@@ -59,7 +59,7 @@ def main() -> None:
 
         target_png = fig_dir / f"render_{render_key}.png"
         t0 = perf_counter()
-        render_obj_file(render_key, obj_file, target_png, samples=160, size=(1600, 1000))
+        render_obj_file(render_key, obj_file, target_png, samples=160)
         print(f"Path-traced {target_png.name} in {perf_counter() - t0:.1f} s.", flush=True)
         rendered[render_key] = target_png
 

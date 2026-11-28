@@ -1,7 +1,7 @@
 """Taichi CUDA Wavefront studio path-tracer with dual materials, soft shadows, AO, and water."""
 
 import argparse
-from math import cos, pi, radians, sin, tan
+from math import cos, isqrt, pi, radians, sin, tan
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +21,7 @@ _CASE_SPECS = {
         "fov": 33.0,
         "dist": 2.95,
         "water": True,
-        "organic_color": (0.92, 0.93, 0.95),  # Pearl-white architectural steel arch
+        "organic_color": (0.11, 0.25, 0.32),  # Blue-gray steel separates thin members from the sky
         "organic_metal": 0.22,
         "organic_rough": 0.24,
         "passive_color": (0.20, 0.23, 0.27),  # Dark slate asphalt roadway deck
@@ -29,7 +29,7 @@ _CASE_SPECS = {
         "passive_rough": 0.52,
         "wood_passive": False,
         "title": "跨河通航系杆拱桥",
-        "caption": "珍珠白流线钢拱与吊杆 + 深岩灰桥面 · 桥下预留通航水道",
+        "caption": "蓝灰色流线钢拱与吊杆 + 深岩灰桥面 · 桥下预留通航水道",
     },
     "canopy": {
         "builder": canopy.build,
@@ -480,10 +480,15 @@ class GPUStudioRenderer:
         water_mode: ti.i32,
         chan_lo: ti.f32,
         chan_hi: ti.f32,
+        strata: ti.i32, stratum: ti.i32,
     ):
         for px, py in self.hit_kind:
-            u = (2.0 * (px + ti.random(ti.f32)) / self.width - 1.0) * aspect * half_h
-            v = (1.0 - 2.0 * (py + ti.random(ti.f32)) / self.height) * half_h
+            dx, dy = ti.random(ti.f32), ti.random(ti.f32)
+            if strata > 1:
+                dx = (stratum % strata + dx) / strata
+                dy = (stratum // strata + dy) / strata
+            u = (2.0 * (px + dx) / self.width - 1.0) * aspect * half_h
+            v = (1.0 - 2.0 * (py + dy) / self.height) * half_h
             rd = (cam_fwd + u * cam_right + v * cam_up).normalized()
             self.ray_d[px, py] = rd
             self.refl_fres[px, py] = 0.0
@@ -718,7 +723,7 @@ class GPUStudioRenderer:
         lo = self.bounds_lo.copy()
         hi = self.bounds_hi.copy()
         if water_flag:
-            lo[1] = min(lo[1], -0.42 * hi[1])  # Reserve lower frame margin for river reflection
+            lo[1] = min(lo[1], -0.10 * hi[1])  # Reserve lower frame margin for river reflection
         else:
             lo[1] = min(lo[1], -0.06 * hi[1])  # Reserve subtle floor shadow margin
         corners = np.array(
@@ -732,7 +737,7 @@ class GPUStudioRenderer:
         rx = np.abs(rel @ right)
         ry = np.abs(rel @ up)
         rz = rel @ fwd
-        fill = 0.78 if not water_flag else 0.74
+        fill = 0.78 if not water_flag else 0.91
         req_dist = np.maximum(
             rx / (fill * aspect * half_h) - rz,
             ry / (fill * half_h) - rz,
@@ -740,10 +745,12 @@ class GPUStudioRenderer:
         dist = float(max(2.2, np.max(req_dist)))
         cam_pos = target - dist * fwd
 
-        for _ in range(samples):
+        strata = isqrt(samples) if case_key == 'bridge' else 1
+        for sample in range(samples):
             self._kernel_primary(
                 cam_pos, fwd, right, up, half_h, aspect,
                 water_flag, float(chan_lo), float(chan_hi),
+                strata if sample < strata * strata else 1, sample,
             )
             if water_flag:
                 self._kernel_water_reflect()
@@ -764,9 +771,11 @@ def render_obj_file(
     out_path: Path,
     *,
     samples: int = 128,
-    size: tuple[int, int] = (1600, 1000),
+    size: tuple[int, int] | None = None,
 ) -> None:
     """Load a ForceGrow OBJ, classify dual materials, path-trace on GPU, and save PNG."""
+    if size is None:
+        size = (3200, 2000) if case_key == 'bridge' else (1600, 1000)
     mesh = load_obj_mesh(obj_path)
     mat_flags, chan_bounds = _classify_passive_vertices(mesh, case_key)
     renderer = GPUStudioRenderer(mesh, mat_flags, width=size[0], height=size[1])
