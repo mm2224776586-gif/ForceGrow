@@ -354,3 +354,10 @@ try {
 - 性能：Blender 2.79b 的 Cycles CPU 渲染，48 样本加降噪。日志所记渲染与保存耗时依次为 13.37、13.08、15.45 秒。
 - 问题/备注：旧版 Blender 在中文路径读取色彩配置时出错。复验通过两个临时 ASCII 盘符分别访问仓库和便携工具，并使用脚本、输入、输出的绝对路径。材质节点由脚本显式创建以兼容 2.79b。现代 Blender 入口已按导入接口适配，本次实测使用 2.79b。
 - 复现：从仓库根目录运行 `& $blender -b --factory-startup --python-exit-code 1 --python (Join-Path (Get-Location).Path 'render/blender_render.py') -- bridge results/review_r2/deck_b/final.obj results/render/bridge.png`。将案例与 OBJ 替换为 `shelf_bracket` / `results/shelf_bracket/final.obj`、`stool` / `results/review_r5/final.obj` 可得到另外两张图。可选 T5.6 的托架实物打印与加载由团队另行安排。下一步 T6.1。
+
+## T6.1 使用指南与本机复现 ✅ 2026-11-28（异机验收按用户决定跳过）
+
+- 内容：README 增加从虚拟环境安装到启动的命令。用户指南补齐交互、基准、消融、渲染、回放及验收脚本的命令，并列出异机复现需记录的环境和结果。[README](../README.md) · [用户指南](user_guide.md)
+- 本机验收：用 `c01e68e` 的干净检出和全新 Python 3.12.4 虚拟环境安装，`pip check` 无冲突，全仓 40 项测试通过，耗时 33.18 秒。通过临时 ASCII 盘符生成 960×640 GGUI 截图。48×16×12 实窗在荷载从 x=24 拖到 x=36 后 3.008 秒，左右设计实体数从 180 / 178 变为 52 / 337。60×20×4 无头悬臂梁完成 120 步，保存 61 帧，末态柔度 2409.6821、残差 `9.685e-5`，导出 6,088 个三角形的水密 OBJ。复验产物位于 `results/t6_1_repro/results/`。
+- 问题/备注：本机 `py -3.12` 指向失效的旧安装，使用 PATH 上有效的 Python 3.12 完成复验。已锁定的 NumPy 和 SciPy 要求 Python 3.12 起，指南据此更新安装说明。
+- 问题/备注：用户明确要求跳过另一台电脑的从零复验，T6.1 以本机复验记录结项。下一步 T6.2，报告采用 R2 配对桥梁实验及 R3 热启动补测指标。
