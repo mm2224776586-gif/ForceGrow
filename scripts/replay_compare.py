@@ -26,6 +26,7 @@ WIDTH, HEIGHT = 1280, 520
 FPS, SECONDS = 30, 20
 _LABELS = {"bridge_a": "无航道约束", "bridge_b": "标准航道",
            "bridge_b_wide": "加宽航道", "cantilever": "悬臂梁",
+           "deck_a": "上承式 · 无航道", "deck_b": "上承式 · 标准航道",
            "shelf_bracket": "书架托架", "stool": "凳子"}
 
 
@@ -72,8 +73,8 @@ class History:
             surfaces.append(extractor.from_density(field))
         name = info["name"]
         label = _LABELS.get(name, name)
-        if name in ("bridge_b", "bridge_b_wide"):
-            left, right = (32, 64) if name == "bridge_b" else (16, 80)
+        if name in ("bridge_b", "bridge_b_wide", "deck_b"):
+            left, right = (16, 80) if name == "bridge_b_wide" else (32, 64)
             width = round(right * info["scale"]) - round(left * info["scale"])
             label += f" · 宽 {width} 格"
         return cls(label, shape, it, c, vol + fixed, surfaces, vm, p95)
