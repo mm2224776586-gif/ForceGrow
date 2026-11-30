@@ -73,8 +73,7 @@ class DraggableLoad:
         self.original_force = grid.f.to_numpy()
         nonzero = np.any(self.original_force != 0, axis=-1)
         self.initial_nodes = np.argwhere(nonzero)
-        if not len(self.initial_nodes):
-            self.initial_nodes = np.argwhere(self.original_force[..., 1] != 0)
+        self.deck_nodes = np.argwhere(self.original_force[..., 1] != 0)
         self.arrow = ti.Vector.field(3, ti.f32, shape=10)
         self.multi_arrows = ti.Vector.field(3, ti.f32, shape=60)
         self.multi_arrow_count = 10
@@ -91,13 +90,17 @@ class DraggableLoad:
         dominant = int(np.argmax(np.abs(total)))
         sign = "-" if total[dominant] <= 0 else "+"
         self.direction = f"{sign}{'XYZ'[dominant]}"
-        mag = float(np.linalg.norm(total))
+        mag = abs(total[dominant])
         self.magnitude = float(np.float32(mag if mag > 0 else 1.0))
         self.distributed = True
+        self.background_share = 0.0
         self._update_arrow()
 
-    def move(self, center: tuple[float, float, float], normal: tuple[int, int, int]) -> bool:
-        """Replace the footprint with solid-adjacent nodes within two grid units."""
+    def move(
+        self, center: tuple[float, float, float], normal: tuple[int, int, int],
+        *, background_share: float | None = None,
+    ) -> bool:
+        """Move the local footprint, optionally retaining part of the bridge's deck load."""
         center = np.asarray(center, dtype=float)
         # DDA returns f32 intersection distances. Preserve footprint symmetry
         # when a grid-aligned hit rounds a few millionths away from a node.
@@ -114,14 +117,18 @@ class DraggableLoad:
         nodes = nodes[np.any(valid & solid, axis=1)]
         if not len(nodes):
             return False
+        share = self.background_share if background_share is None else background_share
+        if not 0 <= share < 1:
+            raise ValueError("The retained deck load fraction must be in [0, 1).")
+        changed = self.distributed or share != self.background_share or not np.array_equal(nodes, self.nodes)
+        self.background_share = share
         self.center, self.normal = center, np.asarray(normal)
         self.distributed = False
-        self._update_arrow()
-        if np.array_equal(nodes, self.nodes):
-            return False
         self.nodes = nodes
-        self._apply_force()
-        return True
+        self._update_arrow()
+        if changed:
+            self._apply_force()
+        return changed
 
     def configure(self, magnitude: float, direction: str) -> bool:
         """Set the total force without changing its selected nodes."""
@@ -136,8 +143,12 @@ class DraggableLoad:
 
     def _apply_force(self) -> None:
         field = np.zeros_like(self.original_force)
-        vector = np.asarray(self.directions[self.direction]) * self.magnitude
-        field[tuple(self.nodes.T)] = vector / len(self.nodes)
+        if self.background_share:
+            field[:] = self.original_force
+            field[..., 1] *= self.background_share
+        local_magnitude = (1 - self.background_share) * self.magnitude
+        vector = np.asarray(self.directions[self.direction]) * local_magnitude
+        field[tuple(self.nodes.T)] += vector / len(self.nodes)
         self.grid.f.from_numpy(field)
 
     @staticmethod
@@ -162,18 +173,24 @@ class DraggableLoad:
         self.arrow.from_numpy(main)
 
         multi = np.zeros((60, 3), np.float32)
-        if self.distributed and len(self.nodes) >= 10:
-            xs = self.nodes[:, 0]
+        deck_nodes = self.deck_nodes if self.background_share or self.direction == "-Y" else self.initial_nodes
+        if (self.distributed or self.background_share) and len(deck_nodes) >= 10:
+            xs = deck_nodes[:, 0]
             xmin, xmax = float(xs.min()), float(xs.max())
             if xmax - xmin > 4.0:
+                _, y, z = deck_nodes.mean(axis=0)
                 anchors = [
-                    np.array([x, self.center[1], self.center[2]], dtype=float)
+                    np.array([x, y, z], dtype=float)
                     for x in np.linspace(xmin + 0.08 * (xmax - xmin), xmax - 0.08 * (xmax - xmin), 5)
                 ]
-                sub_len = length * 0.78
+                sub_axis = np.asarray(self.directions["-Y"]) if self.background_share else axis
+                sub_len = length * (0.55 if self.background_share else 0.78)
                 for idx, pt in enumerate(anchors):
-                    multi[idx * 10 : (idx + 1) * 10] = self._single_arrow(pt, axis, self.normal, sub_len)
+                    multi[idx * 10 : (idx + 1) * 10] = self._single_arrow(pt, sub_axis, np.array([0, 1, 0]), sub_len)
                 self.multi_arrow_count = 50
+                if self.background_share:
+                    multi[50:] = main
+                    self.multi_arrow_count += 10
                 self.multi_arrows.from_numpy(multi)
                 return
         multi[:10] = main

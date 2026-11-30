@@ -102,3 +102,24 @@ def test_road_clearance_keeps_whole_triangle_outside() -> None:
     assert road(vertices.mean(axis=0)) < 0
     constrained = _respect_clearance(mesh, [road])
     assert np.max(constrained.vertices[:, 1]) == 17
+
+
+def test_studio_bridge_offset_retains_deck_and_wind_load() -> None:
+    """The right-side button redistributes a quarter of the deck load inside the span."""
+    from forcegrow.ui.studio import PRESETS, StudioSession
+
+    config.init("cpu", "f32")
+    session = StudioSession(PRESETS[0])
+    original = session.grid.f.to_numpy()
+    assert session.quick_load_preset("right")
+    field = session.grid.f.to_numpy()
+    np.testing.assert_array_equal(field[..., 2], original[..., 2])
+    np.testing.assert_allclose(field.sum(axis=(0, 1, 2), dtype=float),
+                               original.sum(axis=(0, 1, 2), dtype=float), atol=1e-6)
+    local = field[..., 1] - 0.75 * original[..., 1]
+    np.testing.assert_allclose(local.sum(), -0.25, atol=1e-6)
+    x = np.where(local < -1e-6)[0]
+    assert session.case.res[0] * 0.50 < x.min() <= x.max() < session.case.res[0] * 0.71
+    assert session.load.multi_arrow_count == 60
+    assert session.quick_load_preset("distributed")
+    np.testing.assert_array_equal(session.grid.f.to_numpy(), original)

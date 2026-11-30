@@ -582,21 +582,28 @@ class StudioSession:
         self.pcg.emin = emin
         self.invalidate()
 
-    def quick_load_preset(self, mode: str) -> None:
+    def quick_load_preset(self, mode: str) -> bool:
         """Apply one-click load placement on bridge/cantilever for smooth stage demos."""
         nx, ny, nz = self.case.res
         if mode == "distributed":
             self.load.reset()
             self.invalidate("均布荷载")
-            return
-        ratios = {"center": 0.50, "right": 0.76, "left": 0.24}
+            return True
+        mixed = self.spec.key in ("bridge_channel", "bridge_detail") and mode in ("left", "right")
+        ratios = {"center": 0.50, "right": 0.65 if mixed else 0.76, "left": 0.35 if mixed else 0.24}
         rx = ratios.get(mode, 0.50)
         origin = np.array([nx * rx, ny + 4.0, nz * 0.5], dtype=float)
         direction = np.array([0.0, -1.0, 0.0], dtype=float)
         hit = pick(self.grid.rho_phys, self.grid.mask, origin, direction)
-        if hit is not None and self.load.move(hit.point, hit.normal):
+        if hit is None:
+            return False
+        share = 0.75 if mixed else 0.0
+        if self.load.move(hit.point, hit.normal, background_share=share):
             names = {"center": "跨中集中力", "right": "右侧偏载", "left": "左侧偏载"}
             self.invalidate(names.get(mode, "移动荷载"))
+            return True
+        return (not self.load.distributed and self.load.background_share == share
+                and np.allclose(self.load.center, hit.point, atol=1e-5, rtol=0))
 
     def advance(self, budget_sec: float = 0.022) -> bool:
         """Advance PCG within frame budget; return True when an OC update completes."""
@@ -1161,9 +1168,10 @@ class ForceGrowStudio:
         load_cfg.pack(fill="x")
         mag_top = tk.Frame(load_cfg, bg="#FFFFFF")
         mag_top.pack(fill="x")
-        tk.Label(
+        self.lbl_mag_caption = tk.Label(
             mag_top, text="外力总大小：", bg="#FFFFFF", fg="#334155", font=("Microsoft YaHei UI", 9),
-        ).pack(side="left")
+        )
+        self.lbl_mag_caption.pack(side="left")
         self.lbl_mag_val = tk.Label(
             mag_top, text="1.00", bg="#FFFFFF", fg="#0F766E", font=("Microsoft YaHei UI", 9, "bold"),
         )
@@ -1199,12 +1207,14 @@ class ForceGrowStudio:
         vmode_row = tk.Frame(c4, bg="#FFFFFF")
         vmode_row.pack(fill="x", pady=(0, 6))
         self.view_buttons: dict[str, tk.Button] = {}
-        for vkey, vtext in (
+        for column in range(2):
+            vmode_row.columnconfigure(column, weight=1, uniform="view_mode")
+        for index, (vkey, vtext) in enumerate((
             ("smooth", "🎨 光顺曲面"),
             ("stress", "🔥 等效应力云图"),
             ("voxel", "🧊 离散体素"),
             ("principal", "拉压主应力脉络"),
-        ):
+        )):
             vb = tk.Button(
                 vmode_row,
                 text=vtext,
@@ -1215,7 +1225,7 @@ class ForceGrowStudio:
                 cursor="hand2",
                 command=lambda k=vkey: self._set_view_mode(k),
             )
-            vb.pack(side="left", fill="x", expand=True, padx=2)
+            vb.grid(row=index // 2, column=index % 2, sticky="ew", padx=2, pady=2)
             self.view_buttons[vkey] = vb
 
         cmap_row = tk.Frame(c4, bg="#FFFFFF")
@@ -1494,6 +1504,9 @@ class ForceGrowStudio:
         self.scene_dirty = True
 
     def _refresh_tool_buttons(self) -> None:
+        self.lbl_mag_caption.configure(
+            text="局部荷载倍率：" if self.session.load.background_share else "外力总大小：",
+        )
         tips = {
             "load": "操作说明：在三维模型表面【左键点击或按住拖动】即可实时改变外力作用位置；材料将从当前骨架自动热启动重新生长。",
             "obstacle": "操作说明：在结构任意杆件上【左键点击/拖动】打入紫色三维避障禁区（Shift+左键移除），观察传力杆件像树根绕石一样自动分叉绕行！",
@@ -1623,17 +1636,26 @@ class ForceGrowStudio:
         self.lbl_notice.configure(text=f"已应用新设计参数：材料占比 {pct:.0f}%，滤波半径 {rad:g} 格")
 
     def _trigger_quick_load(self, mode: str) -> None:
-        self.session.quick_load_preset(mode)
+        if not self.session.quick_load_preset(mode):
+            self.lbl_notice.configure(text="该位置未选中实体，请先确认桥面已显示。")
+            return
         self.tool_mode = "load"
+        mag = self.session.load.magnitude
+        self.mag_var.set(mag)
+        self.lbl_mag_val.configure(text=f"{mag:.2f}")
         self._refresh_tool_buttons()
+        self._refresh_dir_buttons()
         self.scene_dirty = True
         labels = {
             "distributed": "均布桥面荷载",
-            "right": "右侧偏心压载（观察右拱加粗生长）",
-            "left": "左侧偏心压载（观察左拱加粗生长）",
+            "right": "右侧偏载",
+            "left": "左侧偏载",
             "center": "跨中集中压载",
         }
-        self.lbl_notice.configure(text=f"已切换工况：{labels.get(mode, mode)}")
+        description = labels.get(mode, mode)
+        if self.session.load.background_share:
+            description += " · 保留 75% 均布力，局部力按 25% × 倍率施加"
+        self.lbl_notice.configure(text=f"已切换工况：{description}")
 
     def _trigger_demo_obstacle(self) -> None:
         msg = self.session.demo_obstacle_punch()
@@ -2055,6 +2077,8 @@ class ForceGrowStudio:
         n_steps = len(hist)
         self.kpi_iter[0].configure(text=f"{n_steps} 步")
         load_desc = "均布荷载" if s.load.distributed else f"局部受载 ({len(s.load.nodes)} 节点)"
+        if s.load.background_share:
+            load_desc = "均布荷载 + 跨内偏载"
         self.kpi_iter[1].configure(text=f"当前工况: {load_desc}")
 
         if hist:
