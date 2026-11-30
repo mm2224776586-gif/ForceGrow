@@ -71,12 +71,17 @@ def build_wide(scale: float = 1.0) -> Case:
     return _build(scale, "bridge_b_wide", (16, 80))
 
 
+def arch_elevation(x: np.ndarray, nx: int, ny: int, top: int) -> np.ndarray:
+    """Return the showcase rib centerline elevation at span coordinates x."""
+    fraction = x / nx
+    return top + (ny - top) * 0.78 * 4 * fraction * (1 - fraction)
+
+
 def _arch_bands(
     scale: float, nx: int, ny: int, nz: int, top: int, edge: int,
 ) -> tuple[SDF, SDF, SDF, SDF]:
     def profile(points: np.ndarray) -> np.ndarray:
-        x = points[..., 0] / nx
-        return top + (ny - top) * 0.78 * 4 * x * (1 - x)
+        return arch_elevation(points[..., 0], nx, ny, top)
 
     def arch_envelope(points: np.ndarray) -> np.ndarray:
         return points[..., 1] - profile(points) - 2 * scale

@@ -36,6 +36,7 @@ from forcegrow.ui.picking import Hit, pick
 from forcegrow.ui.surface import SurfaceDisplay
 from forcegrow.ui.tools import DraggableLoad, SupportBrush
 from forcegrow.ui.voxel_surface import VoxelSurface
+from forcegrow.viz.bridge_members import bridge_member_mesh
 from forcegrow.viz.colormap import colorbar_strip
 from forcegrow.viz.principal_stress import cauchy_stress_field, stress_tubes
 from forcegrow.viz.stress import solved_stress
@@ -672,6 +673,8 @@ class ForceGrowStudio:
         self.vk_scene = self.vk_win.get_scene()
         self.vk_camera = ti.ui.Camera()
         self.mesh_display = SurfaceDisplay()
+        self.member_display = SurfaceDisplay()
+        self.member_res = None
         self.stress_display = SurfaceDisplay()
         self.vein_displays = (SurfaceDisplay(), SurfaceDisplay())
         self.vein_worker = ThreadPoolExecutor(max_workers=1)
@@ -1214,6 +1217,7 @@ class ForceGrowStudio:
             ("stress", "🔥 等效应力云图"),
             ("voxel", "🧊 离散体素"),
             ("principal", "拉压主应力脉络"),
+            ("members", "工程构件示意（拱桥）"),
         )):
             vb = tk.Button(
                 vmode_row,
@@ -1225,7 +1229,8 @@ class ForceGrowStudio:
                 cursor="hand2",
                 command=lambda k=vkey: self._set_view_mode(k),
             )
-            vb.grid(row=index // 2, column=index % 2, sticky="ew", padx=2, pady=2)
+            vb.grid(row=index // 2, column=index % 2, columnspan=2 if vkey == "members" else 1,
+                    sticky="ew", padx=2, pady=2)
             self.view_buttons[vkey] = vb
 
         cmap_row = tk.Frame(c4, bg="#FFFFFF")
@@ -1488,6 +1493,12 @@ class ForceGrowStudio:
 
     def _sync_controls_from_session(self) -> None:
         s = self.session
+        if s.spec.key in ("bridge_channel", "bridge_detail"):
+            self.view_buttons["members"].grid()
+        else:
+            self.view_buttons["members"].grid_remove()
+            if self.view_mode == "members":
+                self.view_mode = "smooth"
         self.lbl_case_desc.configure(text=f"【{s.spec.title}】 {s.spec.subtitle} {s.seed_description}")
         self.var_gmg.set(s.pcg.multigrid is not None)
         self.budget_var.set(int(round(s.budget_pct)))
@@ -1568,6 +1579,8 @@ class ForceGrowStudio:
         self.lbl_notice.configure(text="已重置为均匀初始密度与默认边界荷载")
 
     def _set_tool_mode(self, mode: str) -> None:
+        if self.view_mode == "members" and mode != "orbit":
+            self._set_view_mode("smooth")
         self.tool_mode = mode
         self._refresh_tool_buttons()
         self.scene_dirty = True
@@ -1581,6 +1594,8 @@ class ForceGrowStudio:
 
     def _set_view_mode(self, mode: str) -> None:
         self.view_mode = mode
+        if mode == "members":
+            self._set_tool_mode("orbit")
         self._refresh_view_buttons()
         self.geometry_dirty = True
         self.scene_dirty = True
@@ -1639,7 +1654,7 @@ class ForceGrowStudio:
         if not self.session.quick_load_preset(mode):
             self.lbl_notice.configure(text="该位置未选中实体，请先确认桥面已显示。")
             return
-        self.tool_mode = "load"
+        self._set_tool_mode("load")
         mag = self.session.load.magnitude
         self.mag_var.set(mag)
         self.lbl_mag_val.configure(text=f"{mag:.2f}")
@@ -1659,7 +1674,7 @@ class ForceGrowStudio:
 
     def _trigger_demo_obstacle(self) -> None:
         msg = self.session.demo_obstacle_punch()
-        self.tool_mode = "obstacle"
+        self._set_tool_mode("obstacle")
         self.btn_pause.configure(text="⏸ 暂停生长")
         self._refresh_tool_buttons()
         self._last_stress_token = None
@@ -1849,7 +1864,12 @@ class ForceGrowStudio:
         )
         slice_arg = nz * 0.52 if self.slice_view else None
         count = 0
-        if self.view_mode == "principal":
+        if self.view_mode == "members":
+            if self.member_res != s.case.res:
+                self.member_display.upload(*bridge_member_mesh(s.case.res))
+                self.member_res = s.case.res
+            count = self.member_display.count
+        elif self.view_mode == "principal":
             self._refresh_veins()
         elif self.view_mode == "stress":
             if s.stress_frame is not None:
@@ -1931,7 +1951,9 @@ class ForceGrowStudio:
             )
 
         if count:
-            if self.view_mode == "stress" and s.stress_frame is not None:
+            if self.view_mode == "members":
+                self.member_display.draw(self.vk_scene)
+            elif self.view_mode == "stress" and s.stress_frame is not None:
                 self.stress_display.draw(self.vk_scene)
             elif self.view_mode == "voxel" and s.voxels is not None:
                 self.vk_scene.mesh(
@@ -1988,6 +2010,8 @@ class ForceGrowStudio:
         else:
             badge_col, badge_txt = (13, 148, 136, 255), "● GPU 正在实时优化生长"
         sub_line = f"{badge_txt}   |   网格 {nx}×{ny}×{nz}"
+        if self.view_mode == "members":
+            sub_line = "规则构件参考模型 · 右侧力学数据来自体素优化"
         pill_w = max(
             int(draw.textlength(s.spec.title, font=self.fonts["title"])),
             int(draw.textlength(sub_line, font=self.fonts["small"])),
@@ -2022,6 +2046,9 @@ class ForceGrowStudio:
             ((224, 46, 46, 255), "外力荷载箭头"),
             ((230, 115, 30, 255), "禁空净空区"),
         ]
+        if self.view_mode == "members":
+            items = [((18, 92, 115, 255), "双侧拱肋与拱顶风撑"),
+                     ((64, 117, 138, 255), "吊杆"), ((150, 161, 168, 255), "桥面与桥台")]
         if self.view_mode == "principal":
             step = self.vein_shown[2] if self.vein_shown and self.vein_shown[:2] == (s, s.epoch) else None
             items = [((35, 105, 235, 255), "主压应力"), ((240, 74, 25, 255), "主拉应力"),
