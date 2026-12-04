@@ -101,12 +101,12 @@ def _arch_bands(
 
     def hanger_core(points: np.ndarray) -> np.ndarray:
         x, y, z = points.T
-        spacing = nx / 8
-        phase = abs(x - nx / 2) + 0.23 * (y - top)
-        offset = abs(phase % spacing - spacing / 2)
+        spacing = nx / 10
+        offset = abs(abs(x - nx / 2) % spacing - spacing / 2)
         side = np.minimum(abs(z - edge / 2), abs(z - (nz - edge / 2)))
-        return np.maximum.reduce((np.hypot(side, offset) - max(0.8, 1.0 * scale),
-                                  top - y, y - profile(points)))
+        in_span = abs(x - nx / 2) - 0.36 * nx
+        return np.maximum.reduce((np.hypot(side, offset) - max(1.1, 1.35 * scale),
+                                  in_span, top - y, y - profile(points)))
 
     return arch_envelope, crown_bracing, rib_core, hanger_core
 
@@ -157,10 +157,10 @@ def build_showcase(scale: float = 1.0) -> Case:
         loads=[Load(box((margin, top, 0), (nx - margin, top, nz)), (0, -1.0, 0)),
                Load(wind_patch, (0, 0, 0.035))],
         volfrac=None,
-        vol_box_frac=0.064 * 42 / 61,
-        rmin=1.55 * scale,
+        vol_box_frac=0.056,
+        rmin=1.45 * scale,
         max_iter=190,
         continuation=True,
-        heaviside_beta=6.0,
+        heaviside_beta=4.0,
         symmetry=(True, False, True),
     )

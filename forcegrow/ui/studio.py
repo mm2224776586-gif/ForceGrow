@@ -33,10 +33,10 @@ from forcegrow.opt.filter import DensityFilter
 from forcegrow.opt.simp import OCUpdater, Optimizer
 from forcegrow.ui.camera_ray import OrbitCamera
 from forcegrow.ui.picking import Hit, pick
-from forcegrow.ui.surface import SurfaceDisplay
+from forcegrow.ui.surface import SurfaceDisplay, _interpolate_nodal_displacement
 from forcegrow.ui.tools import DraggableLoad, SupportBrush
 from forcegrow.ui.voxel_surface import VoxelSurface
-from forcegrow.viz.bridge_members import bridge_member_mesh
+from forcegrow.viz.cad_frame import reconstruct_cad_frame
 from forcegrow.viz.colormap import colorbar_strip
 from forcegrow.viz.principal_stress import cauchy_stress_field, stress_tubes
 from forcegrow.viz.stress import solved_stress
@@ -290,8 +290,10 @@ class SceneGuides:
             if (hi[0] - lo[0]) >= nx * 0.98 and (hi[1] - lo[1]) >= ny * 0.98 and (hi[2] - lo[2]) >= nz * 0.98:
                 continue  # Skip exterior shaping trim (e.g. cylindrical tower outer bound)
             is_lane = lo[1] > 0.5 and (hi[0] - lo[0]) >= nx * 0.95 and (hi[2] - lo[2]) < nz * 0.90
+            if is_lane:
+                continue  # Keep highway deck view uncluttered (no giant orange cage across bridge)
             is_channel = lo[1] <= 0.5 and (hi[0] - lo[0]) < nx * 0.95
-            label = "通航禁空区" if is_channel else ("行车净空" if is_lane else "内部/上方禁空区")
+            label = "通航禁空区" if is_channel else "内部/上方禁空区"
             self.void_boxes.append((lo, hi, label))
             void_segs.append(_box_wireframe_lines(lo, hi, portal_cross=is_channel))
         if void_segs:
@@ -674,7 +676,10 @@ class ForceGrowStudio:
         self.vk_camera = ti.ui.Camera()
         self.mesh_display = SurfaceDisplay()
         self.member_display = SurfaceDisplay()
-        self.member_res = None
+        self.cad_edge_lines: ti.Vector.field | None = None
+        self.cad_edge_cap = 0
+        self.cad_edge_count = 0
+        self._last_cad_token: tuple | None = None
         self.stress_display = SurfaceDisplay()
         self.vein_displays = (SurfaceDisplay(), SurfaceDisplay())
         self.vein_worker = ThreadPoolExecutor(max_workers=1)
@@ -683,8 +688,9 @@ class ForceGrowStudio:
         # Session cache & active state
         self.sessions: dict[str, StudioSession] = {}
         self.session: StudioSession = self._get_session(PRESETS[0])
-        self.tool_mode = "load"  # "orbit" | "support" | "load"
-        self.view_mode = "smooth"  # "smooth" | "stress" | "voxel"
+        self.tool_mode = "load"  # "orbit" | "support" | "load" | "obstacle"
+        self.view_mode = "smooth"  # Default to original organic smooth view!
+        self._base_view_mode = "smooth"
         self.cmap_name = "turbo"
         self.light_theme = True
         self.smooth_live = True
@@ -935,18 +941,16 @@ class ForceGrowStudio:
         )
         vp_card.pack(fill="both", expand=True)
 
-        # Quick Camera & Demo Preset Strip above Viewport
+        # Quick Camera & Demo Preset Strip above Viewport (minimal & uncluttered)
         top_strip = tk.Frame(vp_card, bg="#FFFFFF")
         top_strip.pack(fill="x", pady=(0, 5))
         tk.Label(
             top_strip, text="视角：", bg="#FFFFFF", fg="#475569", font=("Microsoft YaHei UI", 9, "bold"),
         ).pack(side="left")
         for label, pose in (
-            ("俯瞰全貌", (0.36, 0.19)),
+            ("默认俯瞰", (0.36, 0.19)),
+            ("正视图", (0.0, 0.04)),
             ("仰视拱底", (0.34, -0.20)),
-            ("轴测", (0.48, 0.28)),
-            ("正视", (0.0, 0.04)),
-            ("俯视", (0.0, 1.32)),
         ):
             tk.Button(
                 top_strip,
@@ -956,30 +960,30 @@ class ForceGrowStudio:
                 fg="#1E293B",
                 activebackground="#E2E8F0",
                 relief="flat",
-                padx=6,
+                padx=8,
                 pady=2,
                 cursor="hand2",
                 command=lambda y=pose[0], p=pose[1]: self._set_camera_pose(y, p),
-            ).pack(side="left", padx=1)
+            ).pack(side="left", padx=2)
         tk.Button(
             top_strip,
-            text="复位(F)",
+            text="复位",
             font=("Microsoft YaHei UI", 8),
             bg="#F1F5F9",
             fg="#1E293B",
             relief="flat",
-            padx=6,
+            padx=8,
             pady=2,
             cursor="hand2",
             command=self._reset_camera,
-        ).pack(side="left", padx=1)
+        ).pack(side="left", padx=2)
 
         # Quick Load Presets on right of top_strip
         self.quick_load_bar = tk.Frame(top_strip, bg="#FFFFFF")
         self.quick_load_bar.pack(side="right")
         tk.Label(
             self.quick_load_bar,
-            text="工况演示：",
+            text="快捷工况：",
             bg="#FFFFFF",
             fg="#0F766E",
             font=("Microsoft YaHei UI", 9, "bold"),
@@ -987,7 +991,6 @@ class ForceGrowStudio:
         for label, mode in (
             ("均布荷载", "distributed"),
             ("右侧偏载", "right"),
-            ("左侧偏载", "left"),
             ("跨中集中", "center"),
         ):
             tk.Button(
@@ -998,11 +1001,11 @@ class ForceGrowStudio:
                 fg="#0F766E",
                 activebackground="#D1FAE5",
                 relief="flat",
-                padx=6,
+                padx=8,
                 pady=2,
                 cursor="hand2",
                 command=lambda m=mode: self._trigger_quick_load(m),
-            ).pack(side="left", padx=1)
+            ).pack(side="left", padx=2)
 
         self.vp_holder = tk.Frame(vp_card, bg="#F4F2EC")
         self.vp_holder.pack(fill="both", expand=True)
@@ -1050,8 +1053,8 @@ class ForceGrowStudio:
         )
         self.lbl_notice.pack(side="right")
 
-        # --- Card 1: 案例选择与运行控制 ---
-        c1 = self._card(self.sidebar, "① 结构案例选择与演化控制")
+        # --- Card 1: 案例选择与收敛状态（精简合一） ---
+        c1 = self._card(self.sidebar, "① 结构案例与生长状态")
         self.preset_var = tk.StringVar(self.root, PRESETS[0].title)
         self.combo_preset = ttk.Combobox(
             c1,
@@ -1060,56 +1063,46 @@ class ForceGrowStudio:
             state="readonly",
             style="Studio.TCombobox",
         )
-        self.combo_preset.pack(fill="x", pady=(0, 7))
+        self.combo_preset.pack(fill="x", pady=(0, 6))
         self.combo_preset.bind("<<ComboboxSelected>>", self._on_preset_selected)
 
         ctrl_row = tk.Frame(c1, bg="#FFFFFF")
-        ctrl_row.pack(fill="x")
+        ctrl_row.pack(fill="x", pady=(0, 8))
         self.btn_pause = ttk.Button(
             ctrl_row, text="⏸ 暂停生长", style="Primary.TButton", command=self._toggle_pause,
         )
         self.btn_pause.pack(side="left", fill="x", expand=True, padx=(0, 5))
         ttk.Button(
-            ctrl_row, text="↺ 重置初始状态", style="Action.TButton", command=self._reset_session,
+            ctrl_row, text="↺ 重置", style="Action.TButton", command=self._reset_session,
         ).pack(side="left", fill="x", expand=True)
 
-        # --- Card 2: 实时力学看板与收敛曲线 ---
-        c2 = self._card(self.sidebar, "② 实时力学性能看板与收敛曲线")
-        grid_kpi = tk.Frame(c2, bg="#FFFFFF")
+        grid_kpi = tk.Frame(c1, bg="#FFFFFF")
         grid_kpi.pack(fill="x", pady=(0, 6))
         for col in range(2):
             grid_kpi.columnconfigure(col, weight=1, uniform="kpi")
 
-        self.kpi_iter = self._make_kpi_tile(grid_kpi, 0, 0, "演化迭代步数", "0 步", "实时连续热启动更新")
-        self.kpi_comp = self._make_kpi_tile(
-            grid_kpi, 0, 1, "结构柔度 C (变形能)", "—", "数值越小代表越刚硬",
-        )
-        self.kpi_vol = self._make_kpi_tile(grid_kpi, 1, 0, "材料体积预算", "6.0%", "支撑节点: —")
-        self.kpi_perf = self._make_kpi_tile(grid_kpi, 1, 1, "GPU 实时求解速率", "— FPS", "PCG 残差: —")
+        self.kpi_iter = self._make_kpi_tile(grid_kpi, 0, 0, "迭代步数", "0 步", "实时求解中")
+        self.kpi_comp = self._make_kpi_tile(grid_kpi, 0, 1, "结构柔度 C", "—", "越小越刚硬")
+        # Hidden compatibility labels so internal KPI updates stay clean without cluttering UI
+        _hidden_kpi = tk.Frame(c1)
+        self.kpi_vol = (tk.Label(_hidden_kpi), tk.Label(_hidden_kpi))
+        self.kpi_perf = (tk.Label(_hidden_kpi), tk.Label(_hidden_kpi))
 
-        tk.Label(
-            c2,
-            text="结构柔度 C 收敛曲线（随材料向传力路径聚集而下降）：",
-            bg="#FFFFFF",
-            fg="#475569",
-            font=("Microsoft YaHei UI", 8),
-            anchor="w",
-        ).pack(fill="x", pady=(2, 2))
         self.chart_canvas = tk.Canvas(
-            c2, width=376, height=108, bg="#F8FAFC", bd=0, highlightbackground="#E2E8F0", highlightthickness=1,
+            c1, width=376, height=88, bg="#F8FAFC", bd=0, highlightbackground="#E2E8F0", highlightthickness=1,
         )
         self.chart_canvas.pack(fill="x")
 
-        # --- Card 3: 鼠标交互编辑工具 ---
-        c3 = self._card(self.sidebar, "③ 鼠标交互工具（直接编辑边界与外力）")
+        # --- Card 2: 鼠标交互编辑 ---
+        c3 = self._card(self.sidebar, "② 鼠标交互编辑")
         mode_row = tk.Frame(c3, bg="#FFFFFF")
-        mode_row.pack(fill="x", pady=(0, 6))
+        mode_row.pack(fill="x", pady=(0, 5))
         self.tool_buttons: dict[str, tk.Button] = {}
         for key, text in (
             ("load", "⬇ 移外力"),
             ("obstacle", "🟣 放避障"),
             ("support", "⚓ 涂支座"),
-            ("orbit", "👁 看视角"),
+            ("orbit", "👁 转视角"),
         ):
             btn = tk.Button(
                 mode_row,
@@ -1127,13 +1120,13 @@ class ForceGrowStudio:
         self.lbl_tool_tip = tk.Label(
             c3,
             text="",
-            bg="#F0FDF4",
-            fg="#166534",
+            bg="#F8FAFC",
+            fg="#475569",
             font=("Microsoft YaHei UI", 8),
             anchor="w",
             justify="left",
             padx=8,
-            pady=5,
+            pady=4,
             wraplength=365,
         )
         self.lbl_tool_tip.pack(fill="x", pady=(0, 6))
@@ -1142,7 +1135,7 @@ class ForceGrowStudio:
         obs_bar.pack(fill="x", pady=(0, 6))
         tk.Button(
             obs_bar,
-            text="🎯 一键主拱穿洞避障演示",
+            text="🎯 一键穿洞避障演示",
             font=("Microsoft YaHei UI", 8, "bold"),
             bg="#F3E8FF",
             fg="#6B21A8",
@@ -1156,7 +1149,7 @@ class ForceGrowStudio:
         ).pack(side="left", fill="x", expand=True, padx=(0, 4))
         tk.Button(
             obs_bar,
-            text="✕ 清除避障球",
+            text="✕ 清除避障",
             font=("Microsoft YaHei UI", 8),
             bg="#F1F5F9",
             fg="#475569",
@@ -1172,41 +1165,22 @@ class ForceGrowStudio:
         mag_top = tk.Frame(load_cfg, bg="#FFFFFF")
         mag_top.pack(fill="x")
         self.lbl_mag_caption = tk.Label(
-            mag_top, text="外力总大小：", bg="#FFFFFF", fg="#334155", font=("Microsoft YaHei UI", 9),
+            mag_top, text="外力大小：", bg="#FFFFFF", fg="#334155", font=("Microsoft YaHei UI", 8),
         )
         self.lbl_mag_caption.pack(side="left")
         self.lbl_mag_val = tk.Label(
-            mag_top, text="1.00", bg="#FFFFFF", fg="#0F766E", font=("Microsoft YaHei UI", 9, "bold"),
+            mag_top, text="1.00", bg="#FFFFFF", fg="#0F766E", font=("Microsoft YaHei UI", 8, "bold"),
         )
         self.lbl_mag_val.pack(side="right")
         self.mag_var = tk.DoubleVar(self.root, 1.0)
         self.scale_mag = ttk.Scale(
             load_cfg, from_=0.2, to=3.0, orient="horizontal", variable=self.mag_var, command=self._on_mag_changed,
         )
-        self.scale_mag.pack(fill="x", pady=(2, 6))
-
-        dir_row = tk.Frame(load_cfg, bg="#FFFFFF")
-        dir_row.pack(fill="x")
-        tk.Label(
-            dir_row, text="受力方向：", bg="#FFFFFF", fg="#334155", font=("Microsoft YaHei UI", 9),
-        ).pack(side="left")
+        self.scale_mag.pack(fill="x", pady=(2, 0))
         self.dir_buttons: dict[str, tk.Button] = {}
-        for d_key, d_lbl in (("-Y", "↓向下"), ("+Y", "↑向上"), ("-X", "←左推"), ("+X", "→右推"), ("-Z", "前推"), ("+Z", "后推")):
-            b = tk.Button(
-                dir_row,
-                text=d_lbl,
-                font=("Microsoft YaHei UI", 8),
-                relief="flat",
-                padx=4,
-                pady=2,
-                cursor="hand2",
-                command=lambda dk=d_key: self._set_force_dir(dk),
-            )
-            b.pack(side="left", padx=1, expand=True, fill="x")
-            self.dir_buttons[d_key] = b
 
-        # --- Card 4: 视觉渲染模式与参数调节 ---
-        c4 = self._card(self.sidebar, "④ 可视化着色模式与结构参数")
+        # --- Card 3: 视图显示与导出（清爽三合一） ---
+        c4 = self._card(self.sidebar, "③ 显示模式与模型导出")
         vmode_row = tk.Frame(c4, bg="#FFFFFF")
         vmode_row.pack(fill="x", pady=(0, 6))
         self.view_buttons: dict[str, tk.Button] = {}
@@ -1214,10 +1188,9 @@ class ForceGrowStudio:
             vmode_row.columnconfigure(column, weight=1, uniform="view_mode")
         for index, (vkey, vtext) in enumerate((
             ("smooth", "🎨 光顺曲面"),
-            ("stress", "🔥 等效应力云图"),
+            ("stress", "🔥 应力云图"),
+            ("principal", "🧬 主应力脉络"),
             ("voxel", "🧊 离散体素"),
-            ("principal", "拉压主应力脉络"),
-            ("members", "工程构件示意（拱桥）"),
         )):
             vb = tk.Button(
                 vmode_row,
@@ -1229,31 +1202,27 @@ class ForceGrowStudio:
                 cursor="hand2",
                 command=lambda k=vkey: self._set_view_mode(k),
             )
-            vb.grid(row=index // 2, column=index % 2, columnspan=2 if vkey == "members" else 1,
-                    sticky="ew", padx=2, pady=2)
+            vb.grid(row=index // 2, column=index % 2, sticky="ew", padx=2, pady=2)
             self.view_buttons[vkey] = vb
 
-        cmap_row = tk.Frame(c4, bg="#FFFFFF")
-        cmap_row.pack(fill="x", pady=(0, 4))
-        tk.Label(
-            cmap_row, text="应力色标：", bg="#FFFFFF", fg="#334155", font=("Microsoft YaHei UI", 8),
-        ).pack(side="left")
-        for ck, cl in (("turbo", "Turbo 彩虹"), ("viridis", "Viridis 科研"), ("inferno", "Inferno 热力")):
-            tk.Button(
-                cmap_row,
-                text=cl,
-                font=("Microsoft YaHei UI", 8),
-                bg="#F1F5F9",
-                fg="#1E293B",
-                relief="flat",
-                padx=6,
-                pady=1,
-                cursor="hand2",
-                command=lambda name=ck: self._set_cmap(name),
-            ).pack(side="left", padx=2)
+        # Dedicated one-click toggle switch for Regularized Engineering Members!
+        self.btn_regular_switch = tk.Button(
+            c4,
+            text="◯  规整杆件重构视图：关（点击开启）",
+            font=("Microsoft YaHei UI", 9, "bold"),
+            bg="#F1F5F9",
+            fg="#334155",
+            activebackground="#E2E8F0",
+            relief="flat",
+            padx=8,
+            pady=6,
+            cursor="hand2",
+            command=self._toggle_regular_switch,
+        )
+        self.btn_regular_switch.pack(fill="x", padx=2, pady=(2, 8))
 
         chk_grid = tk.Frame(c4, bg="#FFFFFF")
-        chk_grid.pack(fill="x", pady=(2, 6))
+        chk_grid.pack(fill="x", pady=(0, 8))
         self.var_void = tk.BooleanVar(self.root, True)
         self.var_domain = tk.BooleanVar(self.root, True)
         self.var_light = tk.BooleanVar(self.root, True)
@@ -1261,73 +1230,42 @@ class ForceGrowStudio:
         self.var_deform = tk.BooleanVar(self.root, False)
         self.var_slice = tk.BooleanVar(self.root, False)
         self.var_gmg = tk.BooleanVar(self.root, self.session.pcg.multigrid is not None)
-        ttk.Checkbutton(chk_grid, text='GMG 加速（关闭用 Jacobi）', variable=self.var_gmg,
-                        style='Studio.TCheckbutton', command=self._toggle_gmg).grid(row=3, column=0, columnspan=2, sticky='w')
         ttk.Checkbutton(
-            chk_grid, text="显示禁空区(航道)框", variable=self.var_void, style="Studio.TCheckbutton",
+            chk_grid, text="显示禁空区框", variable=self.var_void, style="Studio.TCheckbutton",
             command=self._on_display_toggle,
-        ).grid(row=0, column=0, sticky="w", padx=2, pady=1)
+        ).pack(side="left", padx=(2, 14))
         ttk.Checkbutton(
-            chk_grid, text="显示设计域基准网格", variable=self.var_domain, style="Studio.TCheckbutton",
-            command=self._on_display_toggle,
-        ).grid(row=0, column=1, sticky="w", padx=2, pady=1)
-        ttk.Checkbutton(
-            chk_grid, text="浅色学术画廊背景", variable=self.var_light, style="Studio.TCheckbutton",
-            command=self._on_display_toggle,
-        ).grid(row=1, column=0, sticky="w", padx=2, pady=1)
-        ttk.Checkbutton(
-            chk_grid, text="实时 Taubin 曲面光顺", variable=self.var_smooth, style="Studio.TCheckbutton",
+            chk_grid, text="夸张显示受力变形", variable=self.var_deform, style="Studio.TCheckbutton",
             command=self._on_smooth_toggle,
-        ).grid(row=1, column=1, sticky="w", padx=2, pady=1)
-        ttk.Checkbutton(
-            chk_grid, text="夸张显示受力弯曲变形", variable=self.var_deform, style="Studio.TCheckbutton",
-            command=self._on_smooth_toggle,
-        ).grid(row=2, column=0, sticky="w", padx=2, pady=1)
-        ttk.Checkbutton(
-            chk_grid, text="中轴截面剖切观察", variable=self.var_slice, style="Studio.TCheckbutton",
-            command=self._on_smooth_toggle,
-        ).grid(row=2, column=1, sticky="w", padx=2, pady=1)
+        ).pack(side="left")
 
-        # Material budget & filter radius
-        bud_top = tk.Frame(c4, bg="#FFFFFF")
-        bud_top.pack(fill="x")
+        # Compact single-row Material Budget slider + Apply button
+        bud_row = tk.Frame(c4, bg="#FFFFFF")
+        bud_row.pack(fill="x", pady=(0, 10))
         tk.Label(
-            bud_top, text="全域材料体积预算：", bg="#FFFFFF", fg="#334155", font=("Microsoft YaHei UI", 8),
+            bud_row, text="材料占比", bg="#FFFFFF", fg="#334155", font=("Microsoft YaHei UI", 8),
         ).pack(side="left")
         self.lbl_budget = tk.Label(
-            bud_top, text="6%", bg="#FFFFFF", fg="#0F766E", font=("Microsoft YaHei UI", 8, "bold"),
+            bud_row, text="6%", width=4, bg="#FFFFFF", fg="#0F766E", font=("Microsoft YaHei UI", 8, "bold"),
         )
-        self.lbl_budget.pack(side="right")
+        self.lbl_budget.pack(side="left", padx=(2, 4))
         self.budget_var = tk.IntVar(self.root, 6)
-        ttk.Scale(
-            c4, from_=5, to=25, orient="horizontal", variable=self.budget_var,
-            command=lambda v: self.lbl_budget.configure(text=f"{int(round(float(v)))}%"),
-        ).pack(fill="x", pady=(1, 5))
-
-        rad_row = tk.Frame(c4, bg="#FFFFFF")
-        rad_row.pack(fill="x", pady=(0, 5))
-        tk.Label(
-            rad_row, text="最小杆件滤波半径 rmin：", bg="#FFFFFF", fg="#334155", font=("Microsoft YaHei UI", 8),
-        ).pack(side="left")
         self.radius_var = tk.DoubleVar(self.root, 1.5)
-        for rv in (1.0, 1.5, 2.0):
-            ttk.Radiobutton(
-                rad_row, text=f"{rv:g} 格", value=rv, variable=self.radius_var,
-            ).pack(side="left", padx=4)
-
         ttk.Button(
-            c4, text="应用材料预算 / 滤波半径并重新生长", style="Action.TButton", command=self._apply_design,
-        ).pack(fill="x")
+            bud_row, text="应用", style="Action.TButton", width=5, command=self._apply_design,
+        ).pack(side="right", padx=(6, 0))
+        ttk.Scale(
+            bud_row, from_=5, to=25, orient="horizontal", variable=self.budget_var,
+            command=lambda v: self.lbl_budget.configure(text=f"{int(round(float(v)))}%"),
+        ).pack(side="left", fill="x", expand=True)
 
-        # --- Card 5: 成果导出 ---
-        c5 = self._card(self.sidebar, "⑤ 演示截图与三维光顺网格导出")
-        exp_row = tk.Frame(c5, bg="#FFFFFF")
+        exp_row = tk.Frame(c4, bg="#FFFFFF")
         exp_row.pack(fill="x")
         ttk.Button(
-            exp_row, text="📸 保存高清截图 (.PNG)", style="Primary.TButton", command=self._save_screenshot,
+            exp_row, text="📸 保存截图", style="Primary.TButton", command=self._save_screenshot,
         ).pack(side="left", fill="x", expand=True, padx=(0, 5))
         ttk.Button(
-            exp_row, text="💾 导出光顺模型 (.OBJ)", style="Action.TButton", command=self._export_obj,
+            exp_row, text="💾 导出模型 (.OBJ)", style="Action.TButton", command=self._export_obj,
         ).pack(side="left", fill="x", expand=True)
 
     def _make_kpi_tile(
@@ -1493,13 +1431,7 @@ class ForceGrowStudio:
 
     def _sync_controls_from_session(self) -> None:
         s = self.session
-        if s.spec.key in ("bridge_channel", "bridge_detail"):
-            self.view_buttons["members"].grid()
-        else:
-            self.view_buttons["members"].grid_remove()
-            if self.view_mode == "members":
-                self.view_mode = "smooth"
-        self.lbl_case_desc.configure(text=f"【{s.spec.title}】 {s.spec.subtitle} {s.seed_description}")
+        self.lbl_case_desc.configure(text=f"【{s.spec.title}】 {s.spec.subtitle}")
         self.var_gmg.set(s.pcg.multigrid is not None)
         self.budget_var.set(int(round(s.budget_pct)))
         self.lbl_budget.configure(text=f"{int(round(s.budget_pct))}%")
@@ -1516,13 +1448,13 @@ class ForceGrowStudio:
 
     def _refresh_tool_buttons(self) -> None:
         self.lbl_mag_caption.configure(
-            text="局部荷载倍率：" if self.session.load.background_share else "外力总大小：",
+            text="偏载强度：" if self.session.load.background_share else "外力大小：",
         )
         tips = {
-            "load": "操作说明：在三维模型表面【左键点击或按住拖动】即可实时改变外力作用位置；材料将从当前骨架自动热启动重新生长。",
-            "obstacle": "操作说明：在结构任意杆件上【左键点击/拖动】打入紫色三维避障禁区（Shift+左键移除），观察传力杆件像树根绕石一样自动分叉绕行！",
-            "support": "操作说明：在模型表面【左键涂抹】增加橙色固定支座节点，【按住 Shift + 左键】擦除支座约束。",
-            "orbit": "操作说明：观察保护模式，左键/右键均可自由旋转三维相机，鼠标滚轮缩放，中键平移视角，防止误触修改条件。",
+            "load": "在模型表面左键点击/拖动改变外力位置",
+            "obstacle": "左键点击打入避障禁区球（Shift+左键移除）",
+            "support": "左键涂抹增加支座（Shift+左键擦除）",
+            "orbit": "左键/右键旋转视角，滚轮缩放",
         }
         self.lbl_tool_tip.configure(text=tips[self.tool_mode])
         for k, btn in self.tool_buttons.items():
@@ -1534,12 +1466,26 @@ class ForceGrowStudio:
             )
 
     def _refresh_view_buttons(self) -> None:
+        is_reg = self.view_mode == "members"
         for k, btn in self.view_buttons.items():
-            active = k == self.view_mode
+            active = (not is_reg) and (k == self.view_mode)
             btn.configure(
                 bg="#1D4ED8" if (active and k != "stress") else ("#B91C1C" if active else "#F1F5F9"),
                 fg="#FFFFFF" if active else "#334155",
             )
+        if hasattr(self, "btn_regular_switch"):
+            if is_reg:
+                self.btn_regular_switch.configure(
+                    text="●  规整杆件重构视图：开（点击切回默认）",
+                    bg="#0D9488",
+                    fg="#FFFFFF",
+                )
+            else:
+                self.btn_regular_switch.configure(
+                    text="◯  规整杆件重构视图：关（点击开启）",
+                    bg="#F1F5F9",
+                    fg="#334155",
+                )
 
     def _refresh_dir_buttons(self) -> None:
         cur = self.session.load.direction
@@ -1579,8 +1525,6 @@ class ForceGrowStudio:
         self.lbl_notice.configure(text="已重置为均匀初始密度与默认边界荷载")
 
     def _set_tool_mode(self, mode: str) -> None:
-        if self.view_mode == "members" and mode != "orbit":
-            self._set_view_mode("smooth")
         self.tool_mode = mode
         self._refresh_tool_buttons()
         self.scene_dirty = True
@@ -1593,12 +1537,18 @@ class ForceGrowStudio:
         s.start_needed = True
 
     def _set_view_mode(self, mode: str) -> None:
+        if mode != "members":
+            self._base_view_mode = mode
         self.view_mode = mode
-        if mode == "members":
-            self._set_tool_mode("orbit")
         self._refresh_view_buttons()
         self.geometry_dirty = True
         self.scene_dirty = True
+
+    def _toggle_regular_switch(self) -> None:
+        if self.view_mode == "members":
+            self._set_view_mode(self._base_view_mode or "smooth")
+        else:
+            self._set_view_mode("members")
 
     def _set_cmap(self, cmap: str) -> None:
         self.cmap_name = cmap
@@ -1844,17 +1794,17 @@ class ForceGrowStudio:
         smooth_n = 3 if self.smooth_live else 0
 
         if self.light_theme:
-            bg = (0.955, 0.948, 0.930)
+            bg = (0.945, 0.948, 0.952) if self.view_mode == "members" else (0.955, 0.948, 0.930)
             active_col = (0.09, 0.53, 0.60)
             passive_col = (0.66, 0.69, 0.73)
             domain_col = (0.76, 0.78, 0.81)
-            ambient = (0.58, 0.60, 0.62)
+            ambient = (0.60, 0.62, 0.65) if self.view_mode == "members" else (0.58, 0.60, 0.62)
         else:
             bg = (0.075, 0.098, 0.135)
             active_col = (0.18, 0.76, 0.78)
             passive_col = (0.44, 0.48, 0.54)
             domain_col = (0.22, 0.27, 0.34)
-            ambient = (0.48, 0.52, 0.56)
+            ambient = (0.52, 0.56, 0.60) if self.view_mode == "members" else (0.48, 0.52, 0.56)
 
         clean_crumbs = self.smooth_live and len(s.optimizer.history) >= 6
         disp_arg = (
@@ -1865,9 +1815,40 @@ class ForceGrowStudio:
         slice_arg = nz * 0.52 if self.slice_view else None
         count = 0
         if self.view_mode == "members":
-            if self.member_res != s.case.res:
-                self.member_display.upload(*bridge_member_mesh(s.case.res))
-                self.member_res = s.case.res
+            cad_token = (id(s), s.epoch, len(s.optimizer.history), self.deform_view, self.slice_view)
+            if self.geometry_dirty or cad_token != self._last_cad_token:
+                cad_mesh, _cad_n, cad_cols, cad_edges = reconstruct_cad_frame(
+                    s.grid.rho_phys.to_numpy(),
+                    s.grid.mask.to_numpy(),
+                    s.case,
+                    free_nodal=s.grid.free.to_numpy(),
+                    force_nodal=s.grid.f.to_numpy(),
+                )
+                if slice_arg is not None and len(cad_mesh.faces):
+                    tri_z = cad_mesh.vertices[cad_mesh.faces, 2].mean(axis=1)
+                    kept = tri_z <= slice_arg
+                    if np.any(kept):
+                        cad_mesh = type(cad_mesh)(cad_mesh.vertices, cad_mesh.faces[kept])
+                    if len(cad_edges):
+                        seg_z = cad_edges.reshape(-1, 2, 3)[:, :, 2].mean(axis=1)
+                        cad_edges = cad_edges.reshape(-1, 2, 3)[seg_z <= slice_arg].reshape(-1, 3)
+                if disp_arg is not None and len(cad_mesh.vertices):
+                    u_nodal, d_scale = disp_arg
+                    if d_scale > 0:
+                        warped_v = cad_mesh.vertices + d_scale * _interpolate_nodal_displacement(cad_mesh.vertices, u_nodal)
+                        cad_mesh = type(cad_mesh)(warped_v, cad_mesh.faces)
+                        if len(cad_edges):
+                            cad_edges = cad_edges + d_scale * _interpolate_nodal_displacement(cad_edges, u_nodal)
+                self.member_display.upload(cad_mesh, cad_cols)
+                self.cad_edge_count = len(cad_edges)
+                if self.cad_edge_count > 0:
+                    if self.cad_edge_count > self.cad_edge_cap:
+                        self.cad_edge_cap = max(64, 1 << (self.cad_edge_count - 1).bit_length())
+                        self.cad_edge_lines = ti.Vector.field(3, ti.f32, shape=self.cad_edge_cap)
+                    ebuf = np.zeros((self.cad_edge_cap, 3), dtype=np.float32)
+                    ebuf[: self.cad_edge_count] = cad_edges
+                    self.cad_edge_lines.from_numpy(ebuf)
+                self._last_cad_token = cad_token
             count = self.member_display.count
         elif self.view_mode == "principal":
             self._refresh_veins()
@@ -1882,7 +1863,7 @@ class ForceGrowStudio:
                     field = ti.field(ti.f32, shape=s.case.res)
                     field.from_numpy(rho)
                     self.stress_display.update(
-                        s.mc.from_density(field),
+                        s.mc.from_density(field, iso=0.36),
                         s.case.solid,
                         (vm, upper),
                         density=rho,
@@ -1898,7 +1879,7 @@ class ForceGrowStudio:
             else:
                 if self.geometry_dirty:
                     self.mesh_display.update(
-                        s.mc.from_density(s.grid.rho_phys),
+                        s.mc.from_density(s.grid.rho_phys, iso=0.36),
                         s.case.solid,
                         smooth_iters=smooth_n,
                         drop_crumbs=clean_crumbs,
@@ -1918,7 +1899,7 @@ class ForceGrowStudio:
         else:
             if self.geometry_dirty:
                 self.mesh_display.update(
-                    s.mc.from_density(s.grid.rho_phys),
+                    s.mc.from_density(s.grid.rho_phys, iso=0.36),
                     s.case.solid,
                     smooth_iters=smooth_n,
                     drop_crumbs=clean_crumbs,
@@ -1953,6 +1934,11 @@ class ForceGrowStudio:
         if count:
             if self.view_mode == "members":
                 self.member_display.draw(self.vk_scene)
+                if self.cad_edge_count > 0 and self.cad_edge_lines is not None:
+                    edge_col = (0.13, 0.22, 0.30) if self.light_theme else (0.78, 0.86, 0.94)
+                    self.vk_scene.lines(
+                        self.cad_edge_lines, width=1.45, color=edge_col, vertex_count=self.cad_edge_count,
+                    )
             elif self.view_mode == "stress" and s.stress_frame is not None:
                 self.stress_display.draw(self.vk_scene)
             elif self.view_mode == "voxel" and s.voxels is not None:
@@ -2011,7 +1997,7 @@ class ForceGrowStudio:
             badge_col, badge_txt = (13, 148, 136, 255), "● GPU 正在实时优化生长"
         sub_line = f"{badge_txt}   |   网格 {nx}×{ny}×{nz}"
         if self.view_mode == "members":
-            sub_line = "规则构件参考模型 · 右侧力学数据来自体素优化"
+            sub_line = f"{badge_txt}   |   连续样条拱肋与笔直拉索重构"
         pill_w = max(
             int(draw.textlength(s.spec.title, font=self.fonts["title"])),
             int(draw.textlength(sub_line, font=self.fonts["small"])),
@@ -2047,8 +2033,13 @@ class ForceGrowStudio:
             ((230, 115, 30, 255), "禁空净空区"),
         ]
         if self.view_mode == "members":
-            items = [((18, 92, 115, 255), "双侧拱肋与拱顶风撑"),
-                     ((64, 117, 138, 255), "吊杆"), ((150, 161, 168, 255), "桥面与桥台")]
+            items = [
+                ((28, 140, 161, 255), "连续光顺主拱/撑杆"),
+                ((61, 110, 143, 255), "笔直受拉吊杆/拉索"),
+                ((173, 184, 194, 255), "平整桥面板/支承座"),
+                ((240, 133, 20, 255), "支座"),
+                ((224, 46, 46, 255), "外力"),
+            ]
         if self.view_mode == "principal":
             step = self.vein_shown[2] if self.vein_shown and self.vein_shown[:2] == (s, s.epoch) else None
             items = [((35, 105, 235, 255), "主压应力"), ((240, 74, 25, 255), "主拉应力"),
@@ -2103,10 +2094,10 @@ class ForceGrowStudio:
         hist = s.optimizer.history
         n_steps = len(hist)
         self.kpi_iter[0].configure(text=f"{n_steps} 步")
-        load_desc = "均布荷载" if s.load.distributed else f"局部受载 ({len(s.load.nodes)} 节点)"
+        load_desc = "均布荷载" if s.load.distributed else "局部受载"
         if s.load.background_share:
-            load_desc = "均布荷载 + 跨内偏载"
-        self.kpi_iter[1].configure(text=f"当前工况: {load_desc}")
+            load_desc = "跨内偏载"
+        self.kpi_iter[1].configure(text=f"{self._fps_ema:.0f} FPS · {load_desc}")
 
         if hist:
             cur_c = hist[-1].c

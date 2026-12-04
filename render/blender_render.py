@@ -9,9 +9,10 @@ from mathutils import Vector
 
 
 _VIEWS = {
-    "bridge": ((0.34, -1.0, 0.25), (0.17, 0.39, 0.46)),
-    "shelf_bracket": ((0.61, -1.0, 0.36), (0.54, 0.24, 0.105)),
-    "stool": ((0.83, -1.0, 0.62), (0.19, 0.35, 0.29)),
+    "bridge": ((0.38, -1.0, 0.26), (0.90, 0.91, 0.93), (0.20, 0.23, 0.27)),
+    "canopy": ((0.58, -1.0, 0.22), (0.89, 0.85, 0.78), (0.23, 0.34, 0.42)),
+    "shelf_bracket": ((0.56, -1.0, 0.32), (0.80, 0.54, 0.30), (0.17, 0.19, 0.22)),
+    "stool": ((0.76, -1.0, 0.54), (0.77, 0.80, 0.84), (0.38, 0.22, 0.11)),
 }
 _SIZE = (1600, 1000)
 _LEGACY = bpy.app.version < (2, 80, 0)
@@ -44,20 +45,33 @@ def _import_mesh(path: Path) -> bpy.types.Object:
     return meshes[0]
 
 
-def _place_model(model: bpy.types.Object, color: tuple) -> list:
+def _place_model(model: bpy.types.Object, case_name: str, org_color: tuple, pas_color: tuple) -> list:
     corners = [Vector(corner) for corner in model.bound_box]
     lower = Vector(tuple(min(corner[axis] for corner in corners) for axis in range(3)))
     upper = Vector(tuple(max(corner[axis] for corner in corners) for axis in range(3)))
-    scale = 2.0 / max(upper - lower)
+    span = upper - lower
+    scale = 2.0 / max(span)
     origin = (lower + upper) / 2
     origin.z = lower.z
     model.scale = (scale,) * 3
     model.location = -scale * origin
     model.data.materials.clear()
-    model.data.materials.append(_material("Satin metal", color, metallic=0.66, roughness=0.31))
+    model.data.materials.append(_material("Organic skeleton", org_color, metallic=0.58, roughness=0.25))
+    model.data.materials.append(_material("Functional passive", pas_color, metallic=0.15, roughness=0.40))
+    verts = model.data.vertices
     for face in model.data.polygons:
         face.use_smooth = True
-        face.material_index = 0
+        c = sum((verts[i].co for i in face.vertices), Vector((0, 0, 0))) / len(face.vertices)
+        rx = (c.x - lower.x) / max(1e-6, span.x)
+        rz = (c.z - lower.z) / max(1e-6, span.z)
+        passive = False
+        if case_name == "bridge":
+            passive = 0.34 <= rz <= 0.44
+        elif case_name == "shelf_bracket":
+            passive = rz >= 0.93 or rx <= 0.06
+        else:
+            passive = rz >= 0.92
+        face.material_index = 1 if passive else 0
     return [(corner - origin) * scale for corner in corners]
 
 
@@ -127,13 +141,13 @@ def main() -> None:
     else:
         scene.cycles.use_denoising = True
 
-    view, color = _VIEWS[args.case]
+    view, org_color, pas_color = _VIEWS[args.case]
     model = _import_mesh(args.obj)
-    corners = _place_model(model, color)
-    bpy.ops.mesh.primitive_plane_add(location=(0, 0, -0.015))
+    corners = _place_model(model, args.case, org_color, pas_color)
+    bpy.ops.mesh.primitive_plane_add(location=(0, 0, -0.012))
     ground = bpy.context.object
     ground.scale = (200, 200, 200)
-    ground.data.materials.append(_material("Studio floor", (0.22, 0.24, 0.25), metallic=0.0, roughness=0.77))
+    ground.data.materials.append(_material("Studio floor", (0.88, 0.87, 0.84), metallic=0.0, roughness=0.65))
     _add_camera(scene, corners, view)
     _light_scene(scene)
 
