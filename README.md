@@ -4,7 +4,7 @@ ForceGrow 是计算机图形学课程项目，基于自研 Taichi GPU 无矩阵�
 
 ## 队友快速上手
 
-准备 Windows、Python 3.12、支持 CUDA 的 NVIDIA GPU，以及可用的 Vulkan 驱动和桌面会话。用有私有仓库访问权限的 GitHub 账号克隆，从仓库根目录运行以下 PowerShell 命令。已克隆的队友可以在本地改动保存后运行 `git pull --ff-only origin main`，然后更新依赖。
+准备 Windows、Python 3.12、支持 CUDA 的 NVIDIA GPU，以及可用的 Vulkan 驱动和桌面会话。从 GitHub 克隆公开仓库，在仓库根目录运行以下 PowerShell 命令。已克隆的队友可以在本地改动保存后运行 `git pull --ff-only origin main`，然后更新依赖。
 
 ```powershell
 git clone https://github.com/mm2224776586-gif/ForceGrow.git
@@ -45,4 +45,4 @@ py -3.12 -m venv .venv
 - [运行与复现指南](docs/user_guide.md) · [任务与验收记录](docs/PROGRESS.md)
 - [R2 桥梁配对实验](docs/figures/bridge_deck_comparison.png) · [R3 热启动补测](docs/figures/warmstart_r3.png) · [凳子导出对比](docs/figures/stool_upsample_comparison.png)
 - [求解器性能](docs/figures/bench_scipy.png) · [滤波消融](docs/figures/ablation_filter.png) · [光顺消融](docs/figures/ablation_smoothing.png)
-- [远端私有仓库](https://github.com/mm2224776586-gif/ForceGrow)
+- [GitHub 仓库](https://github.com/mm2224776586-gif/ForceGrow)
